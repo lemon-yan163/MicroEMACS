@@ -9,6 +9,65 @@
 #include        "ed.h"
 
 /*
+ * Compare two strings, folding ASCII case.
+ */
+static int ext_eq(a, b)
+char    *a;
+char    *b;
+{
+        int     ca;
+        int     cb;
+
+        while (*a != 0 && *b != 0) {
+                ca = (unsigned char) *a++;
+                cb = (unsigned char) *b++;
+                if (ca >= 'A' && ca <= 'Z')
+                        ca += 'a' - 'A';
+                if (cb >= 'A' && cb <= 'Z')
+                        cb += 'a' - 'A';
+                if (ca != cb)
+                        return (FALSE);
+        }
+        return (*a == 0 && *b == 0);
+}
+
+/*
+ * Does this file name ask for C mode?  This is the same set of suffixes
+ * that the uEmacs highlighter treats as C and its relatives.
+ */
+int cmode_name(fn)
+char    *fn;
+{
+        char    *cp;
+        char    *dot;
+        char    *slash;
+
+        if (fn == NULL || *fn == 0)
+                return (FALSE);
+
+        dot = NULL;
+        slash = NULL;
+        for (cp = fn; *cp != 0; ++cp) {
+                if (*cp == '/') {
+                        slash = cp;
+                        dot = NULL;
+                } else if (*cp == '.')
+                        dot = cp;
+        }
+        if (dot == NULL || (slash != NULL && dot < slash))
+                return (FALSE);
+
+        return (ext_eq(dot, ".c")
+        ||      ext_eq(dot, ".h")
+        ||      ext_eq(dot, ".cc")
+        ||      ext_eq(dot, ".cpp")
+        ||      ext_eq(dot, ".cxx")
+        ||      ext_eq(dot, ".hpp")
+        ||      ext_eq(dot, ".hh")
+        ||      ext_eq(dot, ".hxx"));
+}
+
+/*
  * Read a file into the current
  * buffer. This is really easy; all you do it
  * find the name of the file, and call the standard
@@ -79,7 +138,7 @@ filevisit(f, n)
                         while (i-- && lback(lp)!=curbp->b_linep)
                                 lp = lback(lp);
                         curwp->w_linep = lp;
-                        curwp->w_flag |= WFMODE|WFHARD;
+                        curwp->w_flag |= WFMODE|WFTITLE|WFHARD;
                         mlwrite("[Old buffer]");
                         return (TRUE);
                 }
@@ -111,31 +170,91 @@ filevisit(f, n)
 }
 
 /*
- * Read file "fname" into the current
- * buffer, blowing away any text found there. Called
- * by both the read and visit commands. Return the final
- * status of the read. Also called by the mainline,
- * to read in a file specified on the command line as
- * an argument.
+ * The one based line number of "lp" in "bp", or zero for the header line.
  */
-readin(fname)
+static int
+buf_line(bp, lp)
+register BUFFER *bp;
+register LINE   *lp;
+{
+        register LINE   *lp1;
+        register int    n;
+
+        if (lp == bp->b_linep)
+                return (0);
+        n = 1;
+        for (lp1=lforw(bp->b_linep); lp1!=bp->b_linep; lp1=lforw(lp1), ++n)
+                if (lp1 == lp)
+                        return (n);
+        return (0);
+}
+
+/*
+ * Return line "n" of "bp", clamped to the last real line.
+ */
+static LINE    *
+buf_lineptr(bp, n)
+register BUFFER *bp;
+register int    n;
+{
+        register LINE   *lp;
+
+        lp = lforw(bp->b_linep);
+        while (n-- > 0 && lforw(lp) != bp->b_linep)
+                lp = lforw(lp);
+        return (lp);
+}
+
+/*
+ * Read file "fname" into buffer "bp", blowing away any text found there.
+ * If "preserve" is TRUE, save the dot and mark by line number and put them
+ * back afterwards; if "confirm" is TRUE, ask before discarding changes.
+ * Return the final status of the read.
+ */
+readin_buffer(bp, fname, preserve, confirm)
+register BUFFER *bp;
 char    fname[];
+int     preserve;
+int     confirm;
 {
         register LINE   *lp1;
         register LINE   *lp2;
         register int    i;
         register WINDOW *wp;
-        register BUFFER *bp;
         register int    s;
         register int    nbytes;
         register int    nline;
-        char            line[4096];
+        register int    dotline;
+        register int    markline;
+        register int    dotoff;
+        register int    markoff;
+        register int    havemark;
+        static char     line[1024*1024];
 
-        bp = curbp;                             /* Cheap.               */
-        if ((s=bclear(bp)) != TRUE)             /* Might be old.        */
+        dotline = 0;                            /* Saved dot line.      */
+        markline = 0;                           /* Saved mark line.     */
+        dotoff = 0;                             /* Saved dot offset.    */
+        markoff = 0;                            /* Saved mark offset.   */
+        havemark = FALSE;
+        if (preserve != FALSE) {                /* Keep the position.   */
+                lp1 = (curwp->w_bufp == bp) ? curwp->w_dotp : bp->b_dotp;
+                dotline = buf_line(bp, lp1);
+                dotoff = (curwp->w_bufp == bp) ? curwp->w_doto : bp->b_doto;
+                lp1 = (curwp->w_bufp == bp) ? curwp->w_markp : bp->b_markp;
+                if (lp1 != NULL) {
+                        markline = buf_line(bp, lp1);
+                        markoff = (curwp->w_bufp == bp)
+                                ? curwp->w_marko : bp->b_marko;
+                        havemark = TRUE;
+                }
+        }
+        if ((s=bclear(bp, confirm)) != TRUE)    /* Might be old.        */
                 return (s);
-        bp->b_flag &= ~(BFTEMP|BFCHG);
+        bp->b_flag &= ~(BFTEMP|BFCHG|BFCMODE);
         strcpy(bp->b_fname, fname);
+        watch_forget(bp);                       /* Drop the old name.   */
+        if (cmode_name(fname))
+                bp->b_flag |= BFCMODE;
         if ((s=ffropen(fname)) == FIOERR)       /* Hard file open.      */
                 goto out;
         if (s == FIOFNF) {                      /* File not found.      */
@@ -144,23 +263,24 @@ char    fname[];
         }
         mlwrite("[Reading file]");
         nline = 0;
-        while ((s=ffgetline(line, 4096)) == FIOSUC) {
+        while ((s=ffgetline(line, (int)sizeof(line))) == FIOSUC) {
                 nbytes = strlen(line);
                 if ((lp1=lalloc(nbytes)) == NULL) {
                         s = FIOERR;             /* Keep message on the  */
                         break;                  /* display.             */
                 }
-                lp2 = lback(curbp->b_linep);
+                lp2 = lback(bp->b_linep);
                 lp2->l_fp = lp1;
-                lp1->l_fp = curbp->b_linep;
+                lp1->l_fp = bp->b_linep;
                 lp1->l_bp = lp2;
-                curbp->b_linep->l_bp = lp1;
+                bp->b_linep->l_bp = lp1;
                 for (i=0; i<nbytes; ++i)
                         lputc(lp1, i, line[i]);
                 ++nline;
                 if (nline % 10000000 == 0)
                     mlwrite("[Read %d lines]", nline);
         }
+        bp->b_nlines = nline;
         ffclose();                              /* Ignore errors.       */
         if (s == FIOEOF) {                      /* Don't zap message!   */
                 if (nline == 1)
@@ -169,19 +289,51 @@ char    fname[];
                         mlwrite("[Read %d lines]", nline);
         }
 out:
+        watch_stat(bp, fname);                  /* Note disk signature. */
         for (wp=wheadp; wp!=NULL; wp=wp->w_wndp) {
-                if (wp->w_bufp == curbp) {
-                        wp->w_linep = lforw(curbp->b_linep);
-                        wp->w_dotp  = lforw(curbp->b_linep);
+                if (wp->w_bufp == bp) {
+                        wp->w_linep = lforw(bp->b_linep);
+                        wp->w_dotp  = lforw(bp->b_linep);
                         wp->w_doto  = 0;
                         wp->w_markp = NULL;
                         wp->w_marko = 0;
-                        wp->w_flag |= WFMODE|WFHARD;
+                        wp->w_flag |= WFMODE|WFTITLE|WFHARD;
                 }
+        }
+        if (preserve != FALSE && s != FIOERR) { /* Put dot and mark back. */
+                lp1 = buf_lineptr(bp, dotline);
+                if (dotoff > llength(lp1))
+                        dotoff = llength(lp1);
+                bp->b_dotp = lp1;
+                bp->b_doto = dotoff;
+                if (havemark != FALSE) {
+                        lp1 = buf_lineptr(bp, markline);
+                        if (markoff > llength(lp1))
+                                markoff = llength(lp1);
+                        bp->b_markp = lp1;
+                        bp->b_marko = markoff;
+                }
+                for (wp=wheadp; wp!=NULL; wp=wp->w_wndp)
+                        if (wp->w_bufp == bp) {
+                                wp->w_dotp  = bp->b_dotp;
+                                wp->w_doto  = bp->b_doto;
+                                wp->w_markp = bp->b_markp;
+                                wp->w_marko = bp->b_marko;
+                        }
         }
         if (s == FIOERR)                        /* False if error.      */
                 return (FALSE);
         return (TRUE);
+}
+
+/*
+ * Read file "fname" into the current buffer. Called by both the read and
+ * visit commands, and by the mainline for a file named on the command line.
+ */
+readin(fname)
+char    fname[];
+{
+        return (readin_buffer(curbp, fname, FALSE, TRUE));
 }
 
 /*
@@ -247,11 +399,13 @@ filewrite(f, n)
                 return (s);
         if ((s=writeout(fname)) == TRUE) {
                 strcpy(curbp->b_fname, fname);
-                curbp->b_flag &= ~BFCHG;
+                curbp->b_flag &= ~(BFCHG|BFCMODE);
+                if (cmode_name(fname))
+                        curbp->b_flag |= BFCMODE;
                 wp = wheadp;                    /* Update mode lines.   */
                 while (wp != NULL) {
                         if (wp->w_bufp == curbp)
-                                wp->w_flag |= WFMODE;
+                                wp->w_flag |= WFMODE|WFTITLE;
                         wp = wp->w_wndp;
                 }
         }
@@ -282,7 +436,7 @@ filesave(f, n)
                 wp = wheadp;                    /* Update mode lines.   */
                 while (wp != NULL) {
                         if (wp->w_bufp == curbp)
-                                wp->w_flag |= WFMODE;
+                                wp->w_flag |= WFMODE|WFTITLE;
                         wp = wp->w_wndp;
                 }
         }
@@ -326,6 +480,7 @@ char    *fn;
                 ffclose();                      /* if a write error.    */
         if (s != FIOSUC)                        /* Some sort of error.  */
                 return (FALSE);
+        watch_stat(curbp, fn);                  /* Not an outside change. */
         return (TRUE);
 }
 
@@ -350,10 +505,14 @@ filename(f, n)
                 strcpy(curbp->b_fname, "");
         else
                 strcpy(curbp->b_fname, fname);
+        curbp->b_flag &= ~BFCMODE;
+        if (cmode_name(curbp->b_fname))
+                curbp->b_flag |= BFCMODE;
+        watch_stat(curbp, curbp->b_fname);       /* Watch the new name.  */
         wp = wheadp;                            /* Update mode lines.   */
         while (wp != NULL) {
                 if (wp->w_bufp == curbp)
-                        wp->w_flag |= WFMODE;
+                        wp->w_flag |= WFMODE|WFTITLE;
                 wp = wp->w_wndp;
         }
         return (TRUE);

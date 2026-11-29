@@ -40,7 +40,8 @@ register int    n;
                         curwp->w_doto  = llength(lp);
                         curwp->w_flag |= WFMOVE;
                 } else
-                        curwp->w_doto--;
+                        curwp->w_doto = u8_prev(&curwp->w_dotp->l_text[0],
+                                                curwp->w_doto);
         }
         return (TRUE);
 }
@@ -73,7 +74,9 @@ register int    n;
                         curwp->w_doto  = 0;
                         curwp->w_flag |= WFMOVE;
                 } else
-                        curwp->w_doto++;
+                        curwp->w_doto = u8_next(&curwp->w_dotp->l_text[0],
+                                                curwp->w_doto,
+                                                llength(curwp->w_dotp));
         }
         return (TRUE);
 }
@@ -160,25 +163,23 @@ backline(f, n)
 getgoal(dlp)
 register LINE   *dlp;
 {
-        register int    c;
+        int    cp;
         register int    col;
         register int    newcol;
+        register int    step;
         register int    dbo;
 
         col = 0;
         dbo = 0;
-        while (dbo != llength(dlp)) {
-                c = lgetc(dlp, dbo);
-                newcol = col;
-                if (c == '\t')
-                        newcol |= 0x07;
-                else if (c<0x20 || c==0x7F)
-                        ++newcol;
-                ++newcol;
+        while (dbo < llength(dlp)) {
+                step = u8_dec(&dlp->l_text[dbo], llength(dlp)-dbo, &cp);
+                if (step <= 0)
+                        step = 1;
+                newcol = u8_coladv(cp, col);
                 if (newcol > curgoal)
                         break;
                 col = newcol;
-                ++dbo;
+                dbo += step;
         }
         return (dbo);
 }
@@ -195,7 +196,7 @@ register int    n;
         register LINE   *lp;
 
         if (f == FALSE) {
-                n = curwp->w_ntrows - 2;        /* Default scroll.      */
+                n = curwp->w_ntrows / 3 * 2;    /* Default scroll.      */
                 if (n <= 0)                     /* Forget the overlap   */
                         n = 1;                  /* if tiny window.      */
         } else if (n < 0)
@@ -226,7 +227,7 @@ register int    n;
         register LINE   *lp;
 
         if (f == FALSE) {
-                n = curwp->w_ntrows - 2;        /* Default scroll.      */
+                n = curwp->w_ntrows / 3 * 2;    /* Default scroll.      */
                 if (n <= 0)                     /* Don't blow up if the */
                         n = 1;                  /* window is tiny.      */
         } else if (n < 0)

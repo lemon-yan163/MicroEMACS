@@ -88,6 +88,7 @@ char    buf[];
  */
 ffgetline(buf, nbuf)
 register char   buf[];
+int             nbuf;
 {
         register int    c;
         register int    i;
@@ -108,11 +109,11 @@ register char   buf[];
                         return (FIOERR);
                 }
 
-                if (i != 0) {
-                        mlwrite("File has funny line at EOF");
-                        return (FIOERR);
-                }
-                return (FIOEOF);
+                if (i == 0)                     /* Really at EOF.       */
+                        return (FIOEOF);
+
+                buf[i] = 0;                     /* Last line, no NL.    */
+                return (FIOSUC);
         }
 
         buf[i] = 0;

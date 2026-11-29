@@ -16,6 +16,12 @@
 #include        <stdio.h>
 #include        "ed.h"
 
+#if     V7
+#include        <sys/select.h>
+#include        <sys/time.h>
+#include        <unistd.h>
+#endif
+
 #if     VMS
 #include        <ssdef.h>
 #define GOOD    (SS$_NORMAL)
@@ -36,9 +42,9 @@ WINDOW  *curwp;                         /* Current window               */
 BUFFER  *bheadp;                        /* BUFFER listhead              */
 WINDOW  *wheadp;                        /* WINDOW listhead              */
 BUFFER  *blistp;                        /* Buffer list BUFFER           */
-short   kbdm[NKBDM] = {CTLX|')'};       /* Macro                        */
-short   *kbdmip;                        /* Input  for above             */
-short   *kbdmop;                        /* Output for above             */
+int     kbdm[NKBDM] = {CTLX|')'};       /* Macro                        */
+int     *kbdmip;                        /* Input  for above             */
+int     *kbdmop;                        /* Output for above             */
 char    pat[NPAT];                      /* Pattern                      */
 
 typedef struct  {
@@ -56,6 +62,7 @@ extern  int     filevisit();            /* Get a file, read write       */
 extern  int     filewrite();            /* Write a file                 */
 extern  int     filesave();             /* Save current file            */
 extern  int     filename();             /* Adjust file name             */
+extern  int     watch_changed();        /* Check files for changes      */
 extern  int     getccol();              /* Get current column           */
 extern  int     gotobol();              /* Move to start of line        */
 extern  int     forwchar();             /* Move forward by characters   */
@@ -86,6 +93,9 @@ extern  int     usebuffer();            /* Switch a window to a buffer  */
 extern  int     killbuffer();           /* Make a buffer go away.       */
 extern  int     reposition();           /* Reposition window            */
 extern  int     refresh();              /* Refresh the screen           */
+extern  int     splitwind();            /* Split current window         */
+extern  int     onlywind();             /* Make current window only one */
+extern  int     togglelinenumbers();    /* Toggle line numbers          */
 extern  int     twiddle();              /* Twiddle characters           */
 extern  int     tab();                  /* Insert tab                   */
 extern  int     newline();              /* Insert CR-LF                 */
@@ -168,6 +178,7 @@ KEYTAB  keytab[] = {
         CTLX|'E',               &ctlxe,
         CTLX|'F',               &setfillcol,
         CTLX|'K',               &killbuffer,
+        CTLX|'L',               &togglelinenumbers,
         CTLX|'N',               &nextwind,
         CTLX|'P',               &prevwind,
         CTLX|'Z',               &enlargewind,
@@ -273,8 +284,18 @@ char    *argv[];
         }
         lastflag = 0;                           /* Fake last flags.     */
 loop:
+        t_resized = FALSE;
+        vtsync();                               /* Rebuild if resized.  */
         update();                               /* Fix up the screen    */
         c = getkey();
+        if (c < 0 || t_resized != FALSE)        /* Resized while typing.*/
+                goto loop;
+        if (c == KEYTICK) {                     /* Timer, not a key.    */
+                watch_changed();                /* Look for disk edits. */
+                goto loop;
+        }
+        if (c == FALSE)                         /* Ignored key.         */
+                goto loop;
         if (mpresf != FALSE) {
                 mlerase();
                 update();
@@ -288,12 +309,20 @@ loop:
                 n = 4;                          /* with argument of 4 */
                 mflag = 0;                      /* that can be discarded. */
                 mlwrite("Arg: 4");
-                while ((c=getkey()) >='0' && c<='9' || c==(CTRL|'U') || c=='-'){
+                for (;;) {
+                        c = getkey();
+                        if (c == KEYTICK)       /* Timer, not a digit.  */
+                                continue;
+                        if (c < 0)              /* Resized while typing */
+                                goto loop;
+                        if (c != (CTRL|'U') && c != '-'
+                        &&  (c < '0' || c > '9'))
+                                break;
                         if (c == (CTRL|'U'))
                                 n = n*4;
                         /*
                          * If dash, and start of argument string, set arg.
-                         * to -1.  Otherwise, insert it.
+                         * to -1.  Otherwise, break out of the argument.
                          */
                         else if (c == '-') {
                                 if (mflag)
@@ -368,10 +397,10 @@ char    bname[];
         wp->w_doto  = 0;
         wp->w_markp = NULL;
         wp->w_marko = 0;
-        wp->w_toprow = 0;
-        wp->w_ntrows = term.t_nrow-1;           /* "-1" for mode line.  */
+        wp->w_toprow = 1;                       /* Below the file bar.  */
+        wp->w_ntrows = term.t_nrow-2;           /* Bar and message line.*/
         wp->w_force = 0;
-        wp->w_flag  = WFMODE|WFHARD;            /* Full.                */
+        wp->w_flag  = WFMODE|WFTITLE|WFHARD;    /* Full.                */
 }
 
 /*
@@ -384,6 +413,15 @@ execute(c, f, n)
 {
         register KEYTAB *ktp;
         register int    status;
+        register int    cp;
+        register int    nb;
+        register int    k;
+        char            buf[8];
+
+        if (c == FALSE || c < 0) {              /* Key that is ignored. */
+                lastflag = 0;
+                return (TRUE);
+        }
 
         ktp = &keytab[0];                       /* Look in key table.   */
         while (ktp < &keytab[NKEYTAB]) {
@@ -403,14 +441,48 @@ execute(c, f, n)
         if (c == ' ' && fillcol > 0 && n>=0 && getccol(FALSE) > fillcol)
                 wrapword();
 
-        if ((c>=0x20 && c<=0x7E)                /* Self inserting.      */
-        ||  (c>=0xA0 && c<=0xFE)) {
+        /*
+         * A whole UTF-8 character, as gathered by "getkey".  Insert all of
+         * its bytes at once so that the redisplay never sees half of one.
+         */
+        if (c >= UNICODE) {
+                if (n <= 0) {                   /* Fenceposts.          */
+                        lastflag = 0;
+                        return (n<0 ? FALSE : TRUE);
+                }
+                cp = c - UNICODE;
+                nb = u8_enc(cp, buf);
+                thisflag = 0;                   /* For the future.      */
+                status = TRUE;
+                while (n-- > 0 && status == TRUE)
+                        for (k = 0; k < nb; ++k)
+                                if (linsert(1, (unsigned char) buf[k])
+                                == FALSE) {
+                                        status = FALSE;
+                                        break;
+                                }
+                lastflag = thisflag;
+                return (status);
+        }
+
+        if (c >= 0x20 && c <= 0xFF)             /* Self inserting.      */
+        {
                 if (n <= 0) {                   /* Fenceposts.          */
                         lastflag = 0;
                         return (n<0 ? FALSE : TRUE);
                 }
                 thisflag = 0;                   /* For the future.      */
-                status   = linsert(n, c);
+                if ((curbp->b_flag&BFCMODE) != 0) {
+                        if (c == '}')
+                                status = insbrace(n, c);
+                        else if (c == '{')
+                                status = insopenbrace(n, c);
+                        else if (c == '#')
+                                status = inspound();
+                        else
+                                status = linsert(n, c);
+                } else
+                        status = linsert(n, c);
                 lastflag = thisflag;
                 return (status);
         }
@@ -426,8 +498,35 @@ execute(c, f, n)
 getkey()
 {
         register int    c;
+        int             cp;
+        register int    len;
+        register int    i;
+        register int    d;
+        char            buf[4];
 
+#if     V7
+        {
+        struct  timeval tv;
+        fd_set          fds;
+        int             n;
+
+        FD_ZERO(&fds);
+        FD_SET(STDIN_FILENO, &fds);
+        tv.tv_sec  = 0;
+        tv.tv_usec = WATCHTICK * 1000;
+        n = select(STDIN_FILENO+1, &fds, NULL, NULL, &tv);
+        if (n < 0)                              /* Signal: resize it.   */
+                return (-1);
+        if (n == 0)                             /* No key: timer tick.  */
+                return (KEYTICK);
+        }
+#endif
         c = (*term.t_getchar)();
+        if (c < 0) {
+                if (t_resized != FALSE)         /* Resize, not EOF.     */
+                        return (-1);
+                quickexit(FALSE, 1);            /* Terminal went away.  */
+        }
 
 #if RAINBOW
 
@@ -448,8 +547,35 @@ getkey()
                 return (META | c);
         }
 
+        /*
+         * Gather a complete UTF-8 character.  The code point is returned in
+         * a private range so that it cannot collide with the control, meta
+         * and ^X key flags.  "execute" turns it back into bytes.
+         */
+        if (c >= 0xC2 && c <= 0xF4) {
+                buf[0] = (char) c;
+                len = u8_seqlen(c);
+                for (i = 1; i < len; ++i) {
+                        d = (*term.t_getchar)();
+                        if (d < 0 || d >= 0x100)
+                                break;
+                        buf[i] = (char) d;
+                }
+                if (i == len && u8_dec(buf, len, &cp) == len)
+                        return (UNICODE | cp);
+                return (c);
+        }
+
         if (c>=0x00 && c<=0x1F)                 /* C0 control -> C-     */
                 c = CTRL | (c+'@');
+
+        /*
+         * Undefined keys are ignored instead of starting something new:
+         * never leave the editor for a sub-shell from a stray Control-C,
+         * and never suspend it from a stray Control-Z.
+         */
+        if (c == (CTRL|'C') || c == (CTRL|'Z'))
+                return (FALSE);
         return (c);
 }
 

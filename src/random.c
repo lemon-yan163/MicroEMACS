@@ -6,7 +6,7 @@
 #include        <stdio.h>
 #include        "ed.h"
 
-int     tabsize;                        /* Tab size (0: use real tabs)  */
+int     tabsize = 4;                    /* Tab size (0: use real tabs)  */
 
 /*
  * Set fill column to n.
@@ -30,11 +30,13 @@ showcpos(f, n)
         register long   nch;
         register int    cbo;
         register long   nbc;
-        register int    cac;
+        int    cac;
         register int    ratio;
         register int    col;
         register int    i;
         register int    c;
+        int    cp;
+        register int    step;
 
         clp = lforw(curbp->b_linep);            /* Grovel the data.     */
         cbo = 0;
@@ -45,15 +47,21 @@ showcpos(f, n)
                         if (cbo == llength(clp))
                                 cac = '\n';
                         else
-                                cac = lgetc(clp, cbo);
+                                u8_dec(&clp->l_text[cbo],
+                                       llength(clp)-cbo, &cac);
                 }
                 if (cbo == llength(clp)) {
                         if (clp == curbp->b_linep)
                                 break;
                         clp = lforw(clp);
                         cbo = 0;
-                } else
-                        ++cbo;
+                } else {
+                        step = u8_dec(&clp->l_text[cbo],
+                                      llength(clp)-cbo, &cp);
+                        if (step <= 0)
+                                step = 1;
+                        cbo += step;
+                }
                 ++nch;
         }
         col = getccol(FALSE);                   /* Get real column.     */
@@ -71,17 +79,17 @@ showcpos(f, n)
 getccol(bflg)
 int bflg;
 {
-        register int c, i, col;
+        int cp, i, col, step;
         col = 0;
-        for (i=0; i<curwp->w_doto; ++i) {
-                c = lgetc(curwp->w_dotp, i);
-                if (c!=' ' && c!='\t' && bflg)
+        for (i=0; i<curwp->w_doto; ) {
+                step = u8_dec(&curwp->w_dotp->l_text[i],
+                              llength(curwp->w_dotp)-i, &cp);
+                if (step <= 0)
+                        step = 1;
+                if (cp!=' ' && cp!='\t' && bflg)
                         break;
-                if (c == '\t')
-                        col |= 0x07;
-                else if (c<0x20 || c==0x7F)
-                        ++col;
-                ++col;
+                col = u8_coladv(cp, col);
+                i += step;
         }
         return(col);
 }
@@ -97,19 +105,56 @@ twiddle(f, n)
 {
         register LINE   *dotp;
         register int    doto;
-        register int    cl;
-        register int    cr;
+        register int    len;
+        register int    s;
+        register int    e;
+        register int    p;
+        register int    llen;
+        register int    rlen;
+        char            tmp[16];
 
         dotp = curwp->w_dotp;
         doto = curwp->w_doto;
-        if (doto==llength(dotp) && --doto<0)
+        len  = llength(dotp);
+        if (len == 0)
                 return (FALSE);
-        cr = lgetc(dotp, doto);
-        if (--doto < 0)
-                return (FALSE);
-        cl = lgetc(dotp, doto);
-        lputc(dotp, doto+0, cr);
-        lputc(dotp, doto+1, cl);
+
+        if (doto >= len) {                      /* At end: last two.    */
+                if (len == 1)
+                        return (FALSE);
+                e = len;
+                s = u8_prev(&dotp->l_text[0], e);
+                if (s == 0)
+                        return (FALSE);
+                p = u8_prev(&dotp->l_text[0], s);
+                llen = s - p;
+                rlen = e - s;
+                if (llen + rlen > (int) sizeof(tmp))
+                        return (FALSE);
+                for (s = 0; s < rlen; ++s)
+                        tmp[s] = dotp->l_text[e - rlen + s];
+                for (s = 0; s < llen; ++s)
+                        tmp[rlen + s] = dotp->l_text[p + s];
+                for (s = 0; s < llen + rlen; ++s)
+                        dotp->l_text[p + s] = tmp[s];
+        } else {
+                if (doto == 0)
+                        return (FALSE);
+                s = u8_prev(&dotp->l_text[0], doto);
+                e = u8_next(&dotp->l_text[0], doto, len);
+                if (e <= doto)
+                        return (FALSE);
+                llen = doto - s;
+                rlen = e - doto;
+                if (llen + rlen > (int) sizeof(tmp))
+                        return (FALSE);
+                for (p = 0; p < rlen; ++p)
+                        tmp[p] = dotp->l_text[doto + p];
+                for (p = 0; p < llen; ++p)
+                        tmp[rlen + p] = dotp->l_text[s + p];
+                for (p = 0; p < llen + rlen; ++p)
+                        dotp->l_text[s + p] = tmp[p];
+        }
         lchange(WFEDIT);
         return (TRUE);
 }
@@ -125,19 +170,27 @@ quote(f, n)
 {
         register int    s;
         register int    c;
+        register int    nb;
+        register int    k;
+        char            ch[8];
 
-        c = (*term.t_getchar)();
+        nb = u8read(ch);
+        c = (unsigned char) ch[0];
         if (n < 0)
                 return (FALSE);
         if (n == 0)
                 return (TRUE);
-        if (c == '\n') {
+        if (nb == 1 && c == '\n') {
                 do {
                         s = lnewline();
                 } while (s==TRUE && --n);
                 return (s);
         }
-        return (linsert(n, c));
+        while (n-- > 0)
+                for (k = 0; k < nb; ++k)
+                        if (linsert(1, (unsigned char) ch[k]) == FALSE)
+                                return (FALSE);
+        return (TRUE);
 }
 
 /*
@@ -198,6 +251,10 @@ newline(f, n)
 
         if (n < 0)
                 return (FALSE);
+        if (n == 1
+        &&  (curbp->b_flag&BFCMODE) != 0
+        &&  curwp->w_dotp != curbp->b_linep)
+                return (cinsert());
         while (n--) {
                 lp = curwp->w_dotp;
                 if (llength(lp) == curwp->w_doto
@@ -255,6 +312,10 @@ indent(f, n)
 
         if (n < 0)
                 return (FALSE);
+        if (n == 1
+        &&  (curbp->b_flag&BFCMODE) != 0
+        &&  curwp->w_dotp != curbp->b_linep)
+                return (cinsert());
         while (n--) {
                 nicol = 0;
                 for (i=0; i<llength(curwp->w_dotp); ++i) {
@@ -262,12 +323,11 @@ indent(f, n)
                         if (c!=' ' && c!='\t')
                                 break;
                         if (c == '\t')
-                                nicol |= 0x07;
+                                nicol |= TABMASK;
                         ++nicol;
                 }
                 if (lnewline() == FALSE
-                || ((i=nicol/8)!=0 && linsert(i, '\t')==FALSE)
-                || ((i=nicol%8)!=0 && linsert(i,  ' ')==FALSE))
+                || (nicol != 0 && linsert(nicol, ' ') == FALSE))
                         return (FALSE);
         }
         return (TRUE);
@@ -288,7 +348,9 @@ forwdel(f, n)
                         kdelete();
                 thisflag |= CFKILL;
         }
-        return (ldelete(n, f));
+        if (n > 0 && curwp->w_dotp == curbp->b_linep)
+                return (FALSE);
+        return (ldelete(lbytes(curwp->w_dotp, curwp->w_doto, n), f));
 }
 
 /*
@@ -309,7 +371,7 @@ backdel(f, n)
                 thisflag |= CFKILL;
         }
         if ((s=backchar(f, n)) == TRUE)
-                s = ldelete(n, f);
+                s = ldelete(lbytes(curwp->w_dotp, curwp->w_doto, n), f);
         return (s);
 }
 
@@ -355,10 +417,8 @@ kill(f, n)
 /*
  * Yank text back from the kill buffer. This is really easy. All of the work
  * is done by the standard insert routines. All you do is run the loop, and
- * check for errors. Bound to "C-Y". The blank lines are inserted with a call
- * to "newline" instead of a call to "lnewline" so that the magic stuff that
- * happens when you type a carriage return also happens when a carriage return
- * is yanked back from the kill buffer.
+ * check for errors. Bound to "C-Y". Newlines are inserted literally, not
+ * through "newline", so C mode must not re-indent the yanked text.
  */
 yank(f, n)
 {
@@ -372,7 +432,7 @@ yank(f, n)
                 i = 0;
                 while ((c=kremove(i)) >= 0) {
                         if (c == '\n') {
-                                if (newline(FALSE, 1) == FALSE)
+                                if (lnewline() == FALSE)
                                         return (FALSE);
                         } else {
                                 if (linsert(1, c) == FALSE)

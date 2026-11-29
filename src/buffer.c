@@ -34,7 +34,7 @@ usebuffer(f, n)
         curbp = bp;                             /* Switch.              */
         curwp->w_bufp  = bp;
         curwp->w_linep = bp->b_linep;           /* For macros, ignored. */
-        curwp->w_flag |= WFMODE|WFFORCE|WFHARD; /* Quite nasty.         */
+        curwp->w_flag |= WFMODE|WFTITLE|WFFORCE|WFHARD; /* Quite nasty.         */
         if (bp->b_nwnd++ == 0) {                /* First use.           */
                 curwp->w_dotp  = bp->b_dotp;
                 curwp->w_doto  = bp->b_doto;
@@ -80,7 +80,7 @@ killbuffer(f, n)
                 mlwrite("Buffer is being displayed");
                 return (FALSE);
         }
-        if ((s=bclear(bp)) != TRUE)             /* Blow text away.      */
+        if ((s=bclear(bp, TRUE)) != TRUE)       /* Blow text away.      */
                 return (s);
         free((char *) bp->b_linep);             /* Release header line. */
         bp1 = NULL;                             /* Find the header.     */
@@ -137,7 +137,7 @@ listbuffers(f, n)
                         wp->w_doto  = 0;
                         wp->w_markp = NULL;
                         wp->w_marko = 0;
-                        wp->w_flag |= WFMODE|WFHARD;
+                        wp->w_flag |= WFMODE|WFTITLE|WFHARD;
                 }
                 wp = wp->w_wndp;
         }
@@ -162,15 +162,15 @@ makelist()
         register int    nbytes;
         register int    s;
         register int    type;
-        char            b[6+1];
+        char            b[10+1];
         char            line[128];
 
         blistp->b_flag &= ~BFCHG;               /* Don't complain!      */
-        if ((s=bclear(blistp)) != TRUE)         /* Blow old text away   */
+        if ((s=bclear(blistp, TRUE)) != TRUE)   /* Blow old text away   */
                 return (s);
         strcpy(blistp->b_fname, "");
-        if (addline("C   Size Buffer           File") == FALSE
-        ||  addline("-   ---- ------           ----") == FALSE)
+        if (addline("C   Size       Buffer           File") == FALSE
+        ||  addline("-   ----       ------           ----") == FALSE)
                 return (FALSE);
         bp = bheadp;                            /* For all buffers      */
         while (bp != NULL) {
@@ -190,7 +190,7 @@ makelist()
                         nbytes += llength(lp)+1;
                         lp = lforw(lp);
                 }
-                me_itoa(b, 6, nbytes);          /* 6 digit buffer size. */
+                me_itoa(b, 10, nbytes);         /* 10 digit buffer size.*/
                 cp2 = &b[0];
                 while ((c = *cp2++) != 0)
                         *cp1++ = c;
@@ -200,7 +200,7 @@ makelist()
                         *cp1++ = c;
                 cp2 = &bp->b_fname[0];          /* File name            */
                 if (*cp2 != 0) {
-                        while (cp1 < &line[1+1+6+1+NBUFN+1])
+                        while (cp1 < &line[1+1+10+1+NBUFN+1])
                                 *cp1++ = ' ';
                         while ((c = *cp2++) != 0) {
                                 if (cp1 < &line[128-1])
@@ -220,14 +220,23 @@ register char   buf[];
 register int    width;
 register int    num;
 {
-        buf[width] = 0;                         /* End of string.       */
-        while (num >= 10) {                     /* Conditional digits.  */
-                buf[--width] = (num%10) + '0';
+        register int    i;
+
+        if (num < 0)
+                num = 0;
+        i = width;
+        do {
+                if (i <= 0) {                   /* Does not fit.        */
+                        for (i = 0; i < width; ++i)
+                                buf[i] = '#';
+                        buf[width] = 0;
+                        return;
+                }
+                buf[--i] = (num % 10) + '0';
                 num /= 10;
-        }
-        buf[--width] = num + '0';               /* Always 1 digit.      */
-        while (width != 0)                      /* Pad with blanks.     */
-                buf[--width] = ' ';
+        } while (num > 0);
+        while (i != 0)                          /* Pad with blanks.     */
+                buf[--i] = ' ';
 }
 
 /*
@@ -255,6 +264,8 @@ char    *text;
         lp->l_fp = blistp->b_linep;
         if (blistp->b_dotp == blistp->b_linep)  /* If "." is at the end */
                 blistp->b_dotp = lp;            /* move it to new line  */
+        if (blistp->b_nlines >= 0)
+                ++blistp->b_nlines;
         return (TRUE);
 }
 
@@ -322,9 +333,18 @@ register char   *bname;
                 bp->b_marko = 0;
                 bp->b_flag  = bflag;
                 bp->b_nwnd  = 0;
+                bp->b_nlines = 0;
                 bp->b_linep = lp;
                 strcpy(bp->b_fname, "");
                 strcpy(bp->b_bname, bname);
+#if     V7
+                bp->b_mtime = 0;                /* No file watched yet. */
+                bp->b_ctime = 0;
+                bp->b_size  = 0;
+                bp->b_ino   = 0;
+                bp->b_mtim  = 0;
+                bp->b_ctim  = 0;
+#endif
                 lp->l_fp = lp;
                 lp->l_bp = lp;
         }
@@ -333,27 +353,31 @@ register char   *bname;
 
 /*
  * This routine blows away all of the text
- * in a buffer. If the buffer is marked as changed
+ * in a buffer. If "confirm" is TRUE and the buffer is marked as changed
  * then we ask if it is ok to blow it away; this is
- * to save the user the grief of losing text. The
+ * to save the user the grief of losing text. A reload that the user has
+ * already approved passes FALSE, so that we do not ask twice. The
  * window chain is nearly always wrong if this gets
  * called; the caller must arrange for the updates
  * that are required. Return TRUE if everything
  * looks good.
  */
-bclear(bp)
+bclear(bp, confirm)
 register BUFFER *bp;
+int     confirm;
 {
         register LINE   *lp;
         register int    s;
 
-        if ((bp->b_flag&BFTEMP) == 0            /* Not scratch buffer.  */
+        if (confirm != FALSE                    /* Caller wants a check. */
+        && (bp->b_flag&BFTEMP) == 0             /* Not scratch buffer.  */
         && (bp->b_flag&BFCHG) != 0              /* Something changed    */
         && (s=mlyesno("Discard changes")) != TRUE)
                 return (s);
         bp->b_flag  &= ~BFCHG;                  /* Not changed          */
         while ((lp=lforw(bp->b_linep)) != bp->b_linep)
                 lfree(lp);
+        bp->b_nlines = 0;
         bp->b_dotp  = bp->b_linep;              /* Fix "."              */
         bp->b_doto  = 0;
         bp->b_markp = NULL;                     /* Invalidate "mark"    */

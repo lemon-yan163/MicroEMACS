@@ -14,14 +14,20 @@
 #include        <stdarg.h>
 #include        "ed.h"
 
+#if     V7
+#include        <sys/ioctl.h>
+#undef  CTRL                            /* <sys/ioctl.h> has its own    */
+#endif
+
 #define WFDEBUG 0                       /* Window flag debug. */
 
 typedef struct  VIDEO {
         short   v_flag;                 /* Flags */
-        char    v_text[1];              /* Screen data. */
+        int     v_text[1];              /* Screen data, one code point per cell */
 }       VIDEO;
 
 #define VFCHG   0x0001                  /* Changed. */
+#define VWIDE   (-1)                    /* Second cell of a wide char. */
 
 int     sgarbf  = TRUE;                 /* TRUE if screen is garbage */
 int     mpresf  = FALSE;                /* TRUE if message in last line */
@@ -30,8 +36,17 @@ int     vtcol   = 0;                    /* Column location of SW cursor */
 int     ttrow   = HUGE;                 /* Row location of HW cursor */
 int     ttcol   = HUGE;                 /* Column location of HW cursor */
 
+int     line_numbers = TRUE;            /* Show the line number gutter */
+int     left_column = 0;                /* First text column shown      */
+int     scroll_lines = 1;               /* Lines to scroll at the edge  */
+int     ml_prompt = FALSE;               /* True while mlreply is reading */
+
 VIDEO   **vscreen;                      /* Virtual screen. */
 VIDEO   **pscreen;                      /* Physical screen. */
+
+static int vtrows();                    /* New terminal size. */
+static int vtcols();
+static void layout();
 
 /*
  * Initialize the data structures used by the display code. The edge vectors
@@ -39,6 +54,12 @@ VIDEO   **pscreen;                      /* Physical screen. */
  * channel is set up. All the other things get initialized at compile time.
  * The original window has "WFCHG" set, so that it will get completely
  * redrawn on the first call to "update".
+ *
+ * "term" knows how many rows the terminal has.  Here it is reduced by one:
+ * every other part of the editor works with the rows that belong to the
+ * editor, the top file bar and the bottom message line included, and the
+ * last physical row is left entirely alone so that the prompt that started
+ * the editor is still visible there.
  */
 vtinit()
 {
@@ -58,18 +79,33 @@ vtinit()
 
     for (i = 0; i < term.t_nrow; ++i)
         {
-        vp = (VIDEO *) malloc(sizeof(VIDEO)+term.t_ncol);
+        vp = (VIDEO *) malloc(sizeof(VIDEO)+term.t_ncol*sizeof(int));
 
         if (vp == NULL)
             exit(1);
 
         vscreen[i] = vp;
-        vp = (VIDEO *) malloc(sizeof(VIDEO)+term.t_ncol);
+        vp = (VIDEO *) malloc(sizeof(VIDEO)+term.t_ncol*sizeof(int));
 
         if (vp == NULL)
             exit(1);
 
         pscreen[i] = vp;
+        }
+
+    /*
+     * An empty text area means "blank".  Left at zero, a garbage-screen
+     * repaint would write NUL bytes for the columns that hold no text.
+     */
+    for (i = 0; i < term.t_nrow; ++i)
+        {
+        register int j;
+
+        for (j = 0; j < term.t_ncol; ++j)
+            {
+            vscreen[i]->v_text[j] = ' ';
+            pscreen[i]->v_text[j] = ' ';
+            }
         }
 }
 
@@ -81,9 +117,88 @@ vtinit()
  */
 vttidy()
 {
-    movecursor(term.t_nrow, 0);
-    (*term.t_eeol)();
     (*term.t_close)();
+}
+
+/*
+ * The terminal window has been resized. Ask the terminal for its new size,
+ * rebuild the virtual and physical screens to match, and reframe every
+ * window. The whole screen is repainted on the next "update".
+ */
+vtsync()
+{
+    register int    i;
+    register int    j;
+    register int    nrow;
+    register int    ncol;
+    register VIDEO *vp;
+    register VIDEO **vv;
+
+    nrow = vtrows();
+    ncol = vtcols();
+    if (nrow == term.t_nrow && ncol == term.t_ncol)
+        return (TRUE);                  /* Nothing changed.      */
+
+    if (nrow > term.t_nrow)
+        {
+        vv = (VIDEO **) realloc(vscreen, nrow*sizeof(VIDEO *));
+        if (vv == NULL)
+            return (FALSE);
+        vscreen = vv;
+        vv = (VIDEO **) realloc(pscreen, nrow*sizeof(VIDEO *));
+        if (vv == NULL)
+            return (FALSE);
+        pscreen = vv;
+
+        for (i = term.t_nrow; i < nrow; ++i)
+            {
+            vscreen[i] = NULL;
+            pscreen[i] = NULL;
+            }
+        }
+
+    for (i = 0; i < nrow; ++i)
+        {
+        if (ncol != term.t_ncol || vscreen[i] == NULL)
+            {
+            vp = (VIDEO *) realloc(vscreen[i],
+                    sizeof(VIDEO)+ncol*sizeof(int));
+            if (vp == NULL)
+                return (FALSE);
+            vscreen[i] = vp;
+            vp = (VIDEO *) realloc(pscreen[i],
+                    sizeof(VIDEO)+ncol*sizeof(int));
+            if (vp == NULL)
+                return (FALSE);
+            pscreen[i] = vp;
+            }
+
+        vscreen[i]->v_flag = VFCHG;
+        for (j = 0; j < ncol; ++j)
+            {
+            vscreen[i]->v_text[j] = ' ';
+            pscreen[i]->v_text[j] = ' ';
+            }
+        }
+
+    for (; i < term.t_nrow; ++i)
+        {
+        free((char *) vscreen[i]);
+        free((char *) pscreen[i]);
+        vscreen[i] = NULL;
+        pscreen[i] = NULL;
+        }
+
+    term.t_nrow = nrow;
+    term.t_ncol = ncol;
+
+    layout();
+
+    left_column = 0;
+    ttrow = HUGE;                       /* The cursor is lost.    */
+    ttcol = HUGE;
+    sgarbf = TRUE;
+    return (TRUE);
 }
 
 /*
@@ -98,27 +213,59 @@ vtmove(row, col)
 }
 
 /*
- * Write a character to the virtual screen. The virtual row and column are
- * updated. If the line is too long put a "$" in the last column. This routine
- * only puts printing characters into the virtual terminal buffers. Only
- * column overflow is checked.
+ * Is this virtual row part of the text area?  The top row holds the file
+ * bar and the bottom row is only used for messages and prompts, so they
+ * are never drawn as part of the text.
  */
+static vtkeep(row)
+int row;
+{
+    return (row > 0 && row < term.t_nrow - 1);
+}
+
+/*
+ * Mark a line that is too long for the screen by putting a "$" in the last
+ * column.  If the last column holds the tail of a double width character,
+ * blank the character instead of leaving half of it on screen.
+ */
+static vtmark()
+{
+    register VIDEO *vp;
+
+    if (term.t_ncol <= 0)
+        return;
+    vp = vscreen[vtrow];
+    if (term.t_ncol >= 2 && vp->v_text[term.t_ncol-2] != VWIDE
+    &&  u8_width(vp->v_text[term.t_ncol-2]) >= 2)
+        vp->v_text[term.t_ncol-2] = ' ';
+    vp->v_text[term.t_ncol-1] = '$';
+}
+
 vtputc(c)
     int c;
 {
     register VIDEO      *vp;
+    register int        w;
+
+    if (vtrow < 0 || vtrow >= term.t_nrow)
+        return;
+    if (term.t_nrow > 1 && vtrow == term.t_nrow - 1)
+        {
+        vtcol = term.t_ncol;
+        return;
+        }
 
     vp = vscreen[vtrow];
 
     if (vtcol >= term.t_ncol)
-        vp->v_text[term.t_ncol - 1] = '$';
+        vtmark();
     else if (c == '\t')
         {
         do
             {
             vtputc(' ');
             }
-        while ((vtcol&0x07) != 0);
+        while ((vtcol&TABMASK) != 0 && vtcol < term.t_ncol);
         }
     else if (c < 0x20 || c == 0x7F)
         {
@@ -126,7 +273,24 @@ vtputc(c)
         vtputc(c ^ 0x40);
         }
     else
-        vp->v_text[vtcol++] = c;
+        {
+        w = u8_width(c);
+        if (w == 0)                     /* Combining mark: no column. */
+            return;
+        if (w >= 2)
+            {
+            if (vtcol + 1 >= term.t_ncol)
+                {
+                vtmark();
+                vtcol = term.t_ncol;
+                return;
+                }
+            vp->v_text[vtcol++] = c;
+            vp->v_text[vtcol++] = VWIDE;
+            }
+        else
+            vp->v_text[vtcol++] = c;
+        }
 }
 
 /*
@@ -137,9 +301,366 @@ vteeol()
 {
     register VIDEO      *vp;
 
+    if (vtrow < 0 || vtrow >= term.t_nrow)
+        return;
     vp = vscreen[vtrow];
     while (vtcol < term.t_ncol)
         vp->v_text[vtcol++] = ' ';
+}
+
+/*
+ * Number of rows there is room for.  The last physical row is left alone;
+ * the original window size is used when the terminal cannot tell.
+ */
+static int vtrows()
+{
+#if     V7
+    static int  rows = 0;
+    struct  winsize w;
+
+    if (ioctl(0, TIOCGWINSZ, &w) < 0)
+        return (term.t_nrow);
+    if (w.ws_row > 0)                   /* Remember the last size. */
+        rows = w.ws_row;
+    return (rows > 0 ? rows : term.t_nrow);
+#else
+    return (term.t_nrow);
+#endif
+}
+
+/*
+ * Number of columns there is room for.
+ */
+static int vtcols()
+{
+#if     V7
+    static int  cols = 0;
+    struct  winsize w;
+
+    if (ioctl(0, TIOCGWINSZ, &w) < 0)
+        return (term.t_ncol);
+    if (w.ws_col > 0)
+        cols = w.ws_col;
+    return (cols > 0 ? cols : term.t_ncol);
+#else
+    return (term.t_ncol);
+#endif
+}
+
+/*
+ * Make the current window the only one on the screen, framing it below the
+ * file bar and leaving the message line at the bottom.
+ */
+static void onewindow(wp)
+WINDOW  *wp;
+{
+    register WINDOW *wp1;
+    register LINE   *lp;
+    register int    i;
+
+    while (wheadp != wp)
+        {
+        wp1 = wheadp;
+        wheadp = wp1->w_wndp;
+        if (--wp1->w_bufp->b_nwnd == 0)
+            {
+            wp1->w_bufp->b_dotp  = wp1->w_dotp;
+            wp1->w_bufp->b_doto  = wp1->w_doto;
+            wp1->w_bufp->b_markp = wp1->w_markp;
+            wp1->w_bufp->b_marko = wp1->w_marko;
+            }
+        free((char *) wp1);
+        }
+    while (wp->w_wndp != NULL)
+        {
+        wp1 = wp->w_wndp;
+        wp->w_wndp = wp1->w_wndp;
+        if (--wp1->w_bufp->b_nwnd == 0)
+            {
+            wp1->w_bufp->b_dotp  = wp1->w_dotp;
+            wp1->w_bufp->b_doto  = wp1->w_doto;
+            wp1->w_bufp->b_markp = wp1->w_markp;
+            wp1->w_bufp->b_marko = wp1->w_marko;
+            }
+        free((char *) wp1);
+        }
+    lp = wp->w_linep;
+    i  = wp->w_toprow;
+    while (i > 0 && lback(lp) != wp->w_bufp->b_linep)
+        {
+        --i;
+        lp = lback(lp);
+        }
+    wp->w_toprow = 1;                   /* Below the file bar.   */
+    wp->w_ntrows = term.t_nrow-2;       /* Bar and message line. */
+    wp->w_linep  = lp;
+    wp->w_flag  |= WFMODE|WFTITLE|WFHARD;
+}
+
+/*
+ * Distribute the rows that are available between the windows.  The top row
+ * is the file bar and the bottom row is the message line, so the windows
+ * share "term.t_nrow - 2" rows.  A window that cannot get even one row is
+ * dropped by making the current window the only one.
+ */
+static void layout()
+{
+    register WINDOW *wp;
+    register int    total;
+    register int    nw;
+    register int    i;
+    register int    top;
+    register int    share;
+
+    total = term.t_nrow - 2;
+    if (total < 1)
+        total = 1;
+
+    nw = 0;
+    for (wp = wheadp; wp != NULL; wp = wp->w_wndp)
+        ++nw;
+    if (nw == 0)
+        return;
+    if (total < nw)
+        {
+        onewindow(curwp);
+        return;
+        }
+
+    top = 1;
+    i = 0;
+    for (wp = wheadp; wp != NULL; wp = wp->w_wndp, ++i)
+        {
+        share = total / nw;
+        if (i < total % nw)
+            ++share;
+
+        wp->w_toprow = top;
+        wp->w_ntrows = share;
+        wp->w_force = 0;
+        wp->w_flag |= WFMODE|WFTITLE|WFHARD;
+        top += share;
+        }
+}
+
+/*
+ * Number of lines in a buffer.  The count is cached in the buffer and kept
+ * up to date by the line insertion and deletion routines.
+ */
+static int buffer_line_count(bp)
+BUFFER  *bp;
+{
+    register LINE   *lp;
+    register int    n;
+
+    if (bp->b_nlines >= 0)
+        return (bp->b_nlines);
+    n = 0;
+    for (lp = lforw(bp->b_linep); lp != bp->b_linep; lp = lforw(lp))
+        ++n;
+    bp->b_nlines = n;
+    return (n);
+}
+
+/*
+ * The one based line number of "target", or zero for the header line.
+ */
+static int line_number_of(bp, target)
+BUFFER  *bp;
+LINE    *target;
+{
+    register LINE   *lp;
+    register int    n;
+
+    if (target == bp->b_linep)
+        return (0);
+    n = 1;
+    for (lp = lforw(bp->b_linep); lp != bp->b_linep; lp = lforw(lp), ++n)
+        if (lp == target)
+            return (n);
+    return (0);
+}
+
+/*
+ * Width of the line number gutter, or zero when line numbers are off or
+ * the terminal is too narrow to spare the room.  The number is right
+ * aligned in the first columns and followed by one space.
+ */
+static int line_number_gutter(bp)
+BUFFER  *bp;
+{
+    register int    lines;
+    register int    digits;
+
+    if (!line_numbers)
+        return (0);
+    lines = buffer_line_count(bp);
+    digits = 1;
+    while (lines >= 10) {
+        lines /= 10;
+        ++digits;
+    }
+    if (digits < 2)
+        digits = 2;
+    if (term.t_ncol <= digits + 1)
+        return (0);
+    return (digits + 1);
+}
+
+/*
+ * Write "n" blanks to the virtual screen.
+ */
+static void vtspaces(n)
+int     n;
+{
+    while (n-- > 0)
+        vtputc(' ');
+}
+
+/*
+ * Paint a line number in the gutter, right aligned and followed by one
+ * blank.  A number that does not fit is shown as a row of '#'.
+ */
+static void vtlineno(num, gutter)
+int     num;
+int     gutter;
+{
+    char    buf[32];
+    int     len;
+    int     i;
+
+    if (num <= 0) {
+        vtspaces(gutter);
+        return;
+    }
+    len = 0;
+    do {
+        buf[len++] = (char) ('0' + num % 10);
+        num /= 10;
+    } while (num > 0 && len < (int) sizeof(buf));
+
+    if (len > gutter - 1) {
+        for (i = 0; i < gutter - 1; ++i)
+            vtputc('#');
+        vtputc(' ');
+        return;
+    }
+    vtspaces(gutter - 1 - len);
+    for (i = len - 1; i >= 0; --i)
+        vtputc(buf[i]);
+    vtputc(' ');
+}
+
+/*
+ * Paint the text of a line starting at display column "offset".  Tabs are
+ * expanded relative to the text area, not to the gutter, and a wide
+ * character or tab cut by a horizontal scroll contributes its visible
+ * blanks only.
+ */
+static void render_text(lp, offset)
+LINE    *lp;
+int     offset;
+{
+    register int    len;
+    register int    i;
+    register int    col;
+    register int    end;
+    int             cp;
+    register int    step;
+    register int    w;
+
+    len = llength(lp);
+    i = 0;
+    col = 0;
+    while (i < len) {
+        step = u8_dec(&lp->l_text[i], len - i, &cp);
+        if (step <= 0)
+            step = 1;
+
+        if (cp == '\t')
+            end = (col | TABMASK) + 1;
+        else if (cp < 0x20 || cp == 0x7F)
+            end = col + 2;
+        else {
+            w = u8_width(cp);
+            if (w == 0) {                   /* Combining mark.      */
+                int base;
+                int composed;
+
+                if (vtcol > 0) {
+                    base = vscreen[vtrow]->v_text[vtcol-1];
+                    composed = u8_compose(base, cp);
+                    if (composed != 0)
+                        vscreen[vtrow]->v_text[vtcol-1] = composed;
+                }
+                i += step;
+                continue;
+            }
+            end = col + w;
+        }
+
+        if (end <= offset) {                /* Entirely to the left. */
+            col = end;
+            i += step;
+            continue;
+        }
+        if (col < offset) {                 /* Cut by the left edge. */
+            vtspaces(end - offset);
+            col = end;
+            i += step;
+            continue;
+        }
+
+        if (cp == '\t')
+            vtspaces(end - col);
+        else if (cp < 0x20 || cp == 0x7F) {
+            vtputc('^');
+            vtputc(cp ^ 0x40);
+        } else
+            vtputc(cp);
+        col = end;
+        i += step;
+    }
+}
+
+/*
+ * Paint one row of the screen: the line number gutter and then the text.
+ * A NULL line means there is no text on this row.
+ */
+static void paint_row(row, lp, num, gutter, offset)
+int     row;
+LINE    *lp;
+int     num;
+int     gutter;
+int     offset;
+{
+    if (row < 0 || row >= term.t_nrow)
+        return;
+    vscreen[row]->v_flag |= VFCHG;
+    vtmove(row, 0);
+    if (gutter > 0) {
+        vtlineno(num, gutter);
+        vtmove(row, gutter);
+    }
+    if (lp != NULL)
+        render_text(lp, offset);
+    vteeol();
+}
+
+/*
+ * Turn the line number gutter on or off.  Bound to "C-X L".
+ */
+togglelinenumbers(f, n)
+{
+    register WINDOW *wp;
+
+    line_numbers = !line_numbers;
+    wp = wheadp;
+    while (wp != NULL) {
+        wp->w_flag |= WFHARD | WFMODE;
+        wp = wp->w_wndp;
+    }
+    return (TRUE);
 }
 
 /*
@@ -152,138 +673,100 @@ vteeol()
 update()
 {
     register LINE *lp;
+    register LINE *lp0;
     register WINDOW *wp;
     register VIDEO *vp1;
     register VIDEO *vp2;
     register int i;
     register int j;
-    register int c;
+    int cp;
+    register int step;
+    int gutter;
+    int topnum;
+    int lineno;
+    int row;
+    int num;
+    int empty;
+    int tw;
+    int margin;
+    int in_view;
+    int oldleft;
 
+    /* First pass: reframe any window whose dot has left the screen. */
     wp = wheadp;
-
     while (wp != NULL)
         {
-        /* Look at any window with update flags set on. */
-
         if (wp->w_flag != 0)
             {
-            /* If not force reframe, check the framing. */
+            in_view = FALSE;
+            i = 0;
 
             if ((wp->w_flag & WFFORCE) == 0)
                 {
                 lp = wp->w_linep;
-
-                for (i = 0; i < wp->w_ntrows; ++i)
+                lp0 = lback(lp);
+                if (lp0 == wp->w_bufp->b_linep)
+                    i = 0;
+                else
+                    {
+                    i = -1;
+                    lp = lp0;
+                    }
+                for (; i <= wp->w_ntrows; ++i)
                     {
                     if (lp == wp->w_dotp)
-                        goto out;
-
+                        {
+                        if (i < 0 || i == wp->w_ntrows)
+                            break;          /* Just outside: gentle. */
+                        in_view = TRUE;
+                        break;
+                        }
                     if (lp == wp->w_bufp->b_linep)
                         break;
-
                     lp = lforw(lp);
                     }
                 }
 
-            /* Not acceptable, better compute a new value for the line at the
-             * top of the window. Then set the "WFHARD" flag to force full
-             * redraw.
-             */
-            i = wp->w_force;
-
-            if (i > 0)
+            if (!in_view)
                 {
-                --i;
+                if (i == -1)
+                    i = scroll_lines;
+                else if (i == wp->w_ntrows)
+                    i = -scroll_lines;
+                else
+                    i = wp->w_force;
 
-                if (i >= wp->w_ntrows)
-                  i = wp->w_ntrows-1;
-                }
-            else if (i < 0)
-                {
-                i += wp->w_ntrows;
-
-                if (i < 0)
-                    i = 0;
-                }
-            else
-                i = wp->w_ntrows/2;
-
-            lp = wp->w_dotp;
-
-            while (i != 0 && lback(lp) != wp->w_bufp->b_linep)
-                {
-                --i;
-                lp = lback(lp);
-                }
-
-            wp->w_linep = lp;
-            wp->w_flag |= WFHARD;       /* Force full. */
-
-out:
-            /* Try to use reduced update. Mode line update has its own special
-             * flag. The fast update is used if the only thing to do is within
-             * the line editing.
-             */
-            lp = wp->w_linep;
-            i = wp->w_toprow;
-
-            if ((wp->w_flag & ~WFMODE) == WFEDIT)
-                {
-                while (lp != wp->w_dotp)
+                if (i > 0)
                     {
-                    ++i;
-                    lp = lforw(lp);
+                    --i;
+                    if (i >= wp->w_ntrows)
+                        i = wp->w_ntrows - 1;
                     }
-
-                vscreen[i]->v_flag |= VFCHG;
-                vtmove(i, 0);
-
-                for (j = 0; j < llength(lp); ++j)
-                    vtputc(lgetc(lp, j));
-
-                vteeol();
-                }
-             else if ((wp->w_flag & (WFEDIT | WFHARD)) != 0)
-                {
-                while (i < wp->w_toprow+wp->w_ntrows)
+                else if (i < 0)
                     {
-                    vscreen[i]->v_flag |= VFCHG;
-                    vtmove(i, 0);
-
-                    if (lp != wp->w_bufp->b_linep)
-                        {
-                        for (j = 0; j < llength(lp); ++j)
-                            vtputc(lgetc(lp, j));
-
-                        lp = lforw(lp);
-                        }
-
-                    vteeol();
-                    ++i;
+                    i += wp->w_ntrows;
+                    if (i < 0)
+                        i = 0;
                     }
-                }
-#if ~WFDEBUG
-            if ((wp->w_flag&WFMODE) != 0)
-                modeline(wp);
+                else
+                    i = wp->w_ntrows / 2;
 
-            wp->w_flag  = 0;
-            wp->w_force = 0;
-#endif
+                lp = wp->w_dotp;
+                while (i != 0 && lback(lp) != wp->w_bufp->b_linep)
+                    {
+                    --i;
+                    lp = lback(lp);
+                    }
+                wp->w_linep = lp;
+                wp->w_flag |= WFHARD;
+                }
             }
-#if WFDEBUG
-        modeline(wp);
-        wp->w_flag =  0;
-        wp->w_force = 0;
-#endif
         wp = wp->w_wndp;
         }
 
-    /* Always recompute the row and column number of the hardware cursor. This
-     * is the only update for simple moves.
-     */
+    /* Work out the cursor row, column and horizontal scroll position. */
     lp = curwp->w_linep;
     currow = curwp->w_toprow;
-
     while (lp != curwp->w_dotp)
         {
         ++currow;
@@ -292,21 +775,33 @@ out:
 
     curcol = 0;
     i = 0;
-
     while (i < curwp->w_doto)
         {
-        c = lgetc(lp, i++);
-
-        if (c == '\t')
-            curcol |= 0x07;
-        else if (c < 0x20 || c == 0x7F)
-            ++curcol;
-
-        ++curcol;
+        step = u8_dec(&lp->l_text[i], llength(lp) - i, &cp);
+        if (step <= 0)
+            step = 1;
+        curcol = u8_coladv(cp, curcol);
+        i += step;
         }
 
-    if (curcol >= term.t_ncol)          /* Long line. */
-        curcol = term.t_ncol-1;
+    gutter = line_number_gutter(curbp);
+    tw = term.t_ncol - gutter;
+    margin = 1;
+    if (tw < 1)
+        tw = 1;
+    if (margin >= tw)
+        margin = tw / 4;
+    if (margin < 1)
+        margin = 1;
+    oldleft = left_column;
+    if (curcol < left_column)
+        left_column = curcol - margin;
+    else if (curcol - left_column >= tw)
+        left_column = curcol - tw + margin + 1;
+    if (left_column < 0)
+        left_column = 0;
+    if (left_column != oldleft)
+        curwp->w_flag |= WFEDIT;
 
     /* Special hacking if the screen is garbage. Clear the hardware screen,
      * and update your copy to agree with it. Set all the virtual screen
@@ -322,10 +817,80 @@ out:
                 vp1->v_text[j] = ' ';
             }
 
-        movecursor(0, 0);               /* Erase the screen. */
+        movecursor(0, 1);               /* Erase the screen. */
         (*term.t_eeop)();
         sgarbf = FALSE;                 /* Erase-page clears */
         mpresf = FALSE;                 /* the message area. */
+        }
+
+    /* Second pass: paint the rows and the mode line. */
+    wp = wheadp;
+    while (wp != NULL)
+        {
+        if (wp->w_flag != 0)
+            {
+            if (wp->w_toprow < 0 || wp->w_toprow + wp->w_ntrows >= term.t_nrow) {
+                    wp->w_flag = 0;
+                    wp->w_force = 0;
+                    wp = wp->w_wndp;
+                    continue;
+                    }
+            gutter = line_number_gutter(wp->w_bufp);
+            topnum = line_number_of(wp->w_bufp, wp->w_linep);
+            empty = (buffer_line_count(wp->w_bufp) == 0);
+
+            if ((wp->w_flag & ~WFMODE) == WFEDIT)
+                {
+                row = wp->w_toprow;
+                lp = wp->w_linep;
+                while (lp != wp->w_dotp)
+                    {
+                    ++row;
+                    lp = lforw(lp);
+                    }
+                if (wp->w_dotp == wp->w_bufp->b_linep)
+                    num = (empty && row == wp->w_toprow) ? 1 : 0;
+                else
+                    num = topnum + (row - wp->w_toprow);
+                paint_row(row,
+                          wp->w_dotp == wp->w_bufp->b_linep
+                              ? NULL : wp->w_dotp,
+                          num, gutter,
+                          (wp == curwp && row == currow) ? left_column : 0);
+                }
+            else if ((wp->w_flag & (WFEDIT | WFHARD)) != 0)
+                {
+                lp = wp->w_linep;
+                row = wp->w_toprow;
+                lineno = topnum;
+                while (row < wp->w_toprow + wp->w_ntrows)
+                    {
+                    if (lp == wp->w_bufp->b_linep)
+                        num = (empty && row == wp->w_toprow) ? 1 : 0;
+                    else
+                        num = lineno;
+                    paint_row(row,
+                              lp == wp->w_bufp->b_linep ? NULL : lp,
+                              num, gutter,
+                              (wp == curwp && row == currow) ? left_column : 0);
+                    if (lp != wp->w_bufp->b_linep)
+                        {
+                        lp = lforw(lp);
+                        ++lineno;
+                        }
+                    ++row;
+                    }
+                }
+
+            if ((wp->w_flag & (WFMODE | WFTITLE)) != 0)
+                {
+                filebar(wp);
+                modeline(wp);
+                }
+            wp->w_flag = 0;
+            wp->w_force = 0;
+            }
+        wp = wp->w_wndp;
         }
 
     /* Make sure that the physical and virtual displays agree. Unlike before,
@@ -340,14 +905,53 @@ out:
             {
             vp1->v_flag &= ~VFCHG;
             vp2 = pscreen[i];
-            updateline(i, &vp1->v_text[0], &vp2->v_text[0]);
+            if (i == 0 || i == term.t_nrow - 1)
+                {
+                /*
+                 * The top row is the file bar and the bottom row is the
+                 * message line; both share the virtual screen so that a
+                 * wide character is never cut in half.  Exactly the used
+                 * columns are written, so a short prompt leaves no trail
+                 * of blanks.
+                 */
+                int k;
+                int tx;
+
+                tx = 0;
+                for (k = 0; k < term.t_ncol; ++k)
+                    if (vp1->v_text[k] != ' ')
+                        tx = k + 1;
+                movecursor(i, 0);
+                ttcol = 0;
+                for (k = 0; k < tx; ++k)
+                    {
+                    (*term.t_putchar)((unsigned char) vp1->v_text[k]);
+                    vp2->v_text[k] = vp1->v_text[k];
+                    ++ttcol;
+                    }
+                while (k < term.t_ncol)
+                    {
+                    vp2->v_text[k] = ' ';
+                    ++k;
+                    }
+                }
+            else
+                updateline(i, &vp1->v_text[0], &vp2->v_text[0]);
             }
         }
 
     /* Finally, update the hardware cursor and flush out buffers. */
-
-    movecursor(currow, curcol);
+    gutter = line_number_gutter(curwp->w_bufp);
+    i = gutter + curcol - left_column;
+    if (i < gutter)
+        i = gutter;
+    if (term.t_ncol <= 0)
+        i = 0;
+    else if (i >= term.t_ncol)
+        i = term.t_ncol - 1;
+    movecursor(currow, i);
     (*term.t_flush)();
+
 }
 
 /*
@@ -357,33 +961,18 @@ out:
  * RAINBOW version of this routine uses fast video.
  */
 updateline(row, vline, pline)
-    char vline[];
-    char pline[];
+    int vline[];
+    int pline[];
 {
-#if RAINBOW
-    register char *cp1;
-    register char *cp2;
-    register int nch;
-
-    cp1 = &vline[0];                    /* Use fast video. */
-    cp2 = &pline[0];
-    putline(row+1, 1, cp1);
-    nch = term.t_ncol;
-
-    do
-        {
-        *cp2 = *cp1;
-        ++cp2;
-        ++cp1;
-        }
-    while (--nch);
-#else
-    register char *cp1;
-    register char *cp2;
-    register char *cp3;
-    register char *cp4;
-    register char *cp5;
+    register int *cp1;
+    register int *cp2;
+    register int *cp3;
+    register int *cp4;
+    register int *cp5;
     register int nbflag;
+    register int k;
+    register int nb;
+    char buf[8];
 
     cp1 = &vline[0];                    /* Compute left match.  */
     cp2 = &pline[0];
@@ -430,8 +1019,13 @@ updateline(row, vline, pline)
 
     while (cp1 != cp5)                  /* Ordinary. */
         {
-        (*term.t_putchar)(*cp1);
-        ++ttcol;
+        if (*cp1 != VWIDE)              /* Skip wide char tail. */
+            {
+            nb = u8_enc(*cp1, buf);
+            for (k = 0; k < nb; ++k)
+                (*term.t_putchar)(buf[k]);
+            ttcol += u8_width(*cp1);
+            }
         *cp2++ = *cp1++;
         }
 
@@ -441,7 +1035,6 @@ updateline(row, vline, pline)
         while (cp1 != cp3)
             *cp2++ = *cp1++;
         }
-#endif
 }
 
 /*
@@ -450,82 +1043,67 @@ updateline(row, vline, pline)
  * change the modeline format by hacking at this routine. Called by "update"
  * any time there is a dirty window.
  */
-modeline(wp)
+/*
+ * Put a UTF-8 string on the top file bar, one character per call to
+ * "vtputc" so that wide and combining characters lay out like the text.
+ */
+static barputs(s)
+    char *s;
+{
+    int cp;
+    register int step;
+    register int left;
+
+    left = strlen(s);
+    while (left > 0)
+        {
+        step = u8_dec(s, left, &cp);
+        if (step <= 0)
+            step = 1;
+        vtputc(cp);
+        s += step;
+        left -= step;
+        }
+}
+
+/*
+ * Draw the file bar on the top row: "---- FILE: name ------" followed by
+ * a solid fill of "-" to the right edge.  This is the only status line;
+ * the bottom of the screen is left for messages and prompts.
+ */
+filebar(wp)
     WINDOW *wp;
 {
-    register char *cp;
-    register int c;
-    register int n;
     register BUFFER *bp;
+    register char   *cp;
 
-    n = wp->w_toprow+wp->w_ntrows;              /* Location. */
-    vscreen[n]->v_flag |= VFCHG;                /* Redraw next time. */
-    vtmove(n, 0);                               /* Seek to right line. */
-    vtputc('-');
     bp = wp->w_bufp;
+    vscreen[0]->v_flag |= VFCHG;
+    vtmove(0, 0);
+
+    barputs("----FILE:");
 
     if ((bp->b_flag&BFCHG) != 0)                /* "*" if changed. */
         vtputc('*');
-    else
+    if ((bp->b_flag&BFEXTCHG) != 0)             /* "!" if changed out- */
+        vtputc('!');                            /* side the editor.     */
+
+    cp = (bp->b_fname[0] != 0) ? &bp->b_fname[0] : &bp->b_bname[0];
+    barputs(cp);
+
+    while (vtcol < term.t_ncol)         /* Pad to full width. */
         vtputc('-');
+}
 
-    n  = 2;
-    cp = " MicroEMACS -- ";                     /* Buffer name. */
-
-    while ((c = *cp++) != 0)
-        {
-        vtputc(c);
-        ++n;
-        }
-
-    cp = &bp->b_bname[0];
-
-    while ((c = *cp++) != 0)
-        {
-        vtputc(c);
-        ++n;
-        }
-
-    vtputc(' ');
-    ++n;
-
-    if (bp->b_fname[0] != 0)            /* File name. */
-        {
-        cp = "-- File: ";
-
-        while ((c = *cp++) != 0)
-            {
-            vtputc(c);
-            ++n;
-            }
-
-        cp = &bp->b_fname[0];
-
-        while ((c = *cp++) != 0)
-            {
-            vtputc(c);
-            ++n;
-            }
-
-        vtputc(' ');
-        ++n;
-        }
-
-#if WFDEBUG
-    vtputc('-');
-    vtputc((wp->w_flag&WFMODE)!=0  ? 'M' : '-');
-    vtputc((wp->w_flag&WFHARD)!=0  ? 'H' : '-');
-    vtputc((wp->w_flag&WFEDIT)!=0  ? 'E' : '-');
-    vtputc((wp->w_flag&WFMOVE)!=0  ? 'V' : '-');
-    vtputc((wp->w_flag&WFFORCE)!=0 ? 'F' : '-');
-    n += 6;
-#endif
-
-    while (n < term.t_ncol)             /* Pad to full width. */
-        {
-        vtputc('-');
-        ++n;
-        }
+/*
+ * The bottom row of the text area is painted as part of the window; the
+ * screen row below it belongs to the message line, which is only filled
+ * when a prompt or message is shown.
+ */
+modeline(wp)
+    WINDOW *wp;
+{
+    (void) wp;
 }
 
 /*
@@ -550,10 +1128,22 @@ movecursor(row, col)
  */
 mlerase()
     {
-    movecursor(term.t_nrow, 0);
+    register int j;
+
+    movecursor(term.t_nrow - 1, 0);
     (*term.t_eeol)();
     (*term.t_flush)();
     mpresf = FALSE;
+
+    if (vscreen != NULL && term.t_nrow > 0)
+        {
+        vtrow = term.t_nrow - 1;
+        vtcol = 0;
+        vteeol();
+        if (pscreen != NULL)
+            for (j = 0; j < term.t_ncol; ++j)
+                pscreen[vtrow]->v_text[j] = ' ';
+        }
     }
 
 /*
@@ -598,16 +1188,22 @@ mlreply(prompt, buf, nbuf)
     char *prompt;
     char *buf;
     {
-    register int cpos;
+    int cpos;
     register int i;
     register int c;
+    register int nb;
+    int cp;
+    register int w;
+    register int start;
+    char ch[8];
 
     cpos = 0;
 
     if (kbdmop != NULL)
         {
         while ((c = *kbdmop++) != '\0')
-            buf[cpos++] = c;
+            if (cpos < nbuf - 1)
+                buf[cpos++] = c;
 
         buf[cpos] = 0;
 
@@ -617,105 +1213,176 @@ mlreply(prompt, buf, nbuf)
         return (TRUE);
         }
 
+    ml_prompt = TRUE;
     mlwrite(prompt);
 
     for (;;)
         {
-        c = (*term.t_getchar)();
-
-        switch (c)
+        nb = u8read(ch);
+        if (nb <= 0)
             {
-            case 0x0D:                  /* Return, end of line */
-                buf[cpos++] = 0;
+            if (t_resized != FALSE)
+                {
+                t_resized = FALSE;
+                vtsync();
+                update();
+                mlwrite(prompt);
+                }
+            continue;
+            }
+        c = (unsigned char) ch[0];
 
-                if (kbdmip != NULL)
+        /*
+         * A whole Control-C or Control-Z is not a key any binding wants, so
+         * it is dropped here instead of being echoed into a prompt.  This
+         * is what keeps Control-C from ever reaching a sub-shell.
+         *
+         * With a ^X prefix the other self-inserting control keys are
+         * dropped too, so "C-X C-C" followed by a stray Control-C or
+         * Control-Z still reaches the quit command.
+         */
+        if (nb == 1 && (c == 0x03 || c == 0x1A))
+            continue;
+
+        if (nb == 1 && (c == 0x0D || c == 0x0A))  /* Return, end of line */
+            {
+            buf[cpos++] = 0;
+
+            if (kbdmip != NULL)
+                {
+                if (kbdmip+cpos > &kbdm[NKBDM-3])
                     {
-                    if (kbdmip+cpos > &kbdm[NKBDM-3])
-                        {
-                        ctrlg(FALSE, 0);
-                        (*term.t_flush)();
-                        return (ABORT);
-                        }
-
-                    for (i=0; i<cpos; ++i)
-                        *kbdmip++ = buf[i];
+                    ctrlg(FALSE, 0);
+                    (*term.t_flush)();
+                    ml_prompt = FALSE;
+                    return (ABORT);
                     }
 
-                (*term.t_putchar)('\r');
-                ttcol = 0;
+                for (i=0; i<cpos; ++i)
+                    *kbdmip++ = buf[i];
+                }
+
+            (*term.t_putchar)('\r');
+            ttcol = 0;
+            (*term.t_flush)();
+
+            if (buf[0] == 0)
+                {
+                ml_prompt = FALSE;
+                return (FALSE);
+                }
+
+            ml_prompt = FALSE;
+            return (TRUE);
+            }
+
+        if (nb == 1 && c == 0x1B)       /* ESC, abort the prompt */
+            {
+            (*term.t_putchar)('^');
+            (*term.t_putchar)('[');
+            ttcol += 2;
+            ctrlg(FALSE, 0);
+            (*term.t_flush)();
+            ml_prompt = FALSE;
+            return (ABORT);
+            }
+
+        if (nb == 1 && c == 0x07)       /* Bell, abort */
+            {
+            (*term.t_putchar)('^');
+            (*term.t_putchar)('G');
+            ttcol += 2;
+            ctrlg(FALSE, 0);
+            (*term.t_flush)();
+            ml_prompt = FALSE;
+            return (ABORT);
+            }
+
+        if (nb == 1 && (c == 0x7F || c == 0x08))        /* Erase */
+            {
+            if (cpos != 0)
+                {
+                start = cpos - 1;
+                while (start > 0
+                && (((unsigned char) buf[start]) & 0xC0) == 0x80)
+                    --start;
+                u8_dec(buf + start, cpos - start, &cp);
+                w = u8_width(cp);
+                if (w == 0)
+                    w = 1;
+                if (cpos - start == 1 && ((unsigned char) buf[start]) < 0x20)
+                    w = 2;
+
+                for (i = 0; i < w; ++i)
+                    {
+                    (*term.t_putchar)('\b');
+                    (*term.t_putchar)(' ');
+                    (*term.t_putchar)('\b');
+                    }
+
+                ttcol -= w;
+                cpos = start;
                 (*term.t_flush)();
+                }
 
-                if (buf[0] == 0)
-                    return (FALSE);
+            continue;
+            }
 
-                return (TRUE);
+        if (nb == 1 && c == 0x15)       /* C-U, kill */
+            {
+            while (cpos != 0)
+                {
+                start = cpos - 1;
+                while (start > 0
+                && (((unsigned char) buf[start]) & 0xC0) == 0x80)
+                    --start;
+                u8_dec(buf + start, cpos - start, &cp);
+                w = u8_width(cp);
+                if (w == 0)
+                    w = 1;
+                if (cpos - start == 1 && ((unsigned char) buf[start]) < 0x20)
+                    w = 2;
 
-            case 0x07:                  /* Bell, abort */
+                for (i = 0; i < w; ++i)
+                    {
+                    (*term.t_putchar)('\b');
+                    (*term.t_putchar)(' ');
+                    (*term.t_putchar)('\b');
+                    }
+
+                ttcol -= w;
+                cpos = start;
+                }
+
+            (*term.t_flush)();
+            continue;
+            }
+
+        if (cpos + nb < nbuf)
+            {
+            for (i = 0; i < nb; ++i)
+                buf[cpos++] = ch[i];
+
+            if (nb == 1 && c < ' ')
+                {
                 (*term.t_putchar)('^');
-                (*term.t_putchar)('G');
-                ttcol += 2;
-                ctrlg(FALSE, 0);
-                (*term.t_flush)();
-                return (ABORT);
+                ++ttcol;
+                c ^= 0x40;
+                (*term.t_putchar)(c);
+                ++ttcol;
+                }
+            else
+                {
+                u8_dec(ch, nb, &cp);
+                w = u8_width(cp);
+                if (w == 0)
+                    w = 1;
+                for (i = 0; i < nb; ++i)
+                    (*term.t_putchar)(ch[i]);
+                ttcol += w;
+                }
 
-            case 0x7F:                  /* Rubout, erase */
-            case 0x08:                  /* Backspace, erase */
-                if (cpos != 0)
-                    {
-                    (*term.t_putchar)('\b');
-                    (*term.t_putchar)(' ');
-                    (*term.t_putchar)('\b');
-                    --ttcol;
-
-                    if (buf[--cpos] < 0x20)
-                        {
-                        (*term.t_putchar)('\b');
-                        (*term.t_putchar)(' ');
-                        (*term.t_putchar)('\b');
-                        --ttcol;
-                        }
-
-                    (*term.t_flush)();
-                    }
-
-                break;
-
-            case 0x15:                  /* C-U, kill */
-                while (cpos != 0)
-                    {
-                    (*term.t_putchar)('\b');
-                    (*term.t_putchar)(' ');
-                    (*term.t_putchar)('\b');
-                    --ttcol;
-
-                    if (buf[--cpos] < 0x20)
-                        {
-                        (*term.t_putchar)('\b');
-                        (*term.t_putchar)(' ');
-                        (*term.t_putchar)('\b');
-                        --ttcol;
-                        }
-                    }
-
-                (*term.t_flush)();
-                break;
-
-            default:
-                if (cpos < nbuf-1)
-                    {
-                    buf[cpos++] = c;
-
-                    if (c < ' ')
-                        {
-                        (*term.t_putchar)('^');
-                        ++ttcol;
-                        c ^= 0x40;
-                        }
-
-                    (*term.t_putchar)(c);
-                    ++ttcol;
-                    (*term.t_flush)();
-                    }
+            (*term.t_flush)();
             }
         }
     }
@@ -732,7 +1399,7 @@ void mlwrite(char *fmt, ...) {
 
     va_start(val, fmt);
 
-    movecursor(term.t_nrow, 0);
+    movecursor(term.t_nrow - 1, 0);
 
     while ((c = *fmt++) != 0) {
         if (c != '%') {
@@ -782,12 +1449,33 @@ void mlwrite(char *fmt, ...) {
 mlputs(s)
     char *s;
     {
-    register int c;
+    int cp;
+    register int nb;
+    register int w;
+    register int k;
+    register int left;
 
-    while ((c = *s++) != 0)
+    left = strlen(s);
+    while (left > 0)
         {
-        (*term.t_putchar)(c);
-        ++ttcol;
+        nb = u8_dec(s, left, &cp);
+        if (nb <= 0)
+            nb = 1;
+        if (cp < 0x20 || cp == 0x7F)
+            {
+            (*term.t_putchar)('^');
+            (*term.t_putchar)(cp ^ 0x40);
+            ttcol += 2;
+            }
+        else
+            {
+            w = u8_width(cp);
+            for (k = 0; k < nb; ++k)
+                (*term.t_putchar)((unsigned char) s[k]);
+            ttcol += w;
+            }
+        s += nb;
+        left -= nb;
         }
     }
 

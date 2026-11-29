@@ -54,7 +54,7 @@ spawncli(f, n)
         char    *getenv();
 #endif
 #if     VMS
-        movecursor(term.t_nrow, 0);             /* In last line.        */
+        movecursor(term.t_nrow - 1, 0);             /* In last line.        */
         mlputs("[Starting DCL]\r\n");
         (*term.t_flush)();                      /* Ignore "ttcol".      */
         sgarbf = TRUE;
@@ -64,7 +64,7 @@ spawncli(f, n)
         mlwrite("Not in CP/M-86");
 #endif
 #if     MSDOS
-        movecursor(term.t_nrow, 0);             /* Seek to last line.   */
+        movecursor(term.t_nrow - 1, 0);             /* Seek to last line.   */
         (*term.t_flush)();
         sys("\\command.com", "");               /* Run CLI.             */
         sgarbf = TRUE;
@@ -72,7 +72,7 @@ spawncli(f, n)
 #endif
 #if     V7 || LINUX
         int rc;
-        movecursor(term.t_nrow, 0);             /* Seek to last line.   */
+        movecursor(term.t_nrow - 1, 0);             /* Seek to last line.   */
         (*term.t_flush)();
         ttclose();                              /* stty to old settings */
         if ((cp = getenv("SHELL")) != NULL && *cp != '\0')
@@ -85,7 +85,7 @@ spawncli(f, n)
         return (rc != -1);
 #endif
 #if WIN32
-        movecursor(term.t_nrow, 0);             /* Seek to last line.   */
+        movecursor(term.t_nrow - 1, 0);             /* Seek to last line.   */
         term.t_flush();
         term.t_close();                              /* stty to old settings */
         system(getenv("COMSPEC"));
@@ -139,7 +139,7 @@ spawn(f, n)
         if ((s=mlreply("MS-DOS command: ", line, NLINE)) != TRUE)
                 return (s);
 #if     WIN32
-        movecursor(term.t_nrow, 0);             /* Seek to last line.   */
+        movecursor(term.t_nrow - 1, 0);             /* Seek to last line.   */
         term.t_flush();
         term.t_close();                              /* stty to old settings */
 #endif

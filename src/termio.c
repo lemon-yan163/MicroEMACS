@@ -152,7 +152,7 @@ ttopen()
 
   if (ioctl(0, TIOCGWINSZ, &w) >= 0) {
       term.t_ncol = w.ws_col;
-      term.t_nrow = w.ws_row - 1;
+      term.t_nrow = w.ws_row;
   }
 #endif
 }

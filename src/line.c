@@ -47,6 +47,62 @@ register int    used;
 }
 
 /*
+ * Return the number of bytes occupied by "n" characters starting at byte
+ * offset "off" of line "lp".  A newline (the end of a line) counts as one
+ * character and one byte.  This lets commands that work in characters tell
+ * the byte oriented delete routine how much text to remove.
+ */
+int
+lbytes(lp, off, n)
+register LINE   *lp;
+register int    off;
+register int    n;
+{
+        register int    total;
+        int    cp;
+        register int    step;
+        register int    len;
+
+        total = 0;
+        while (n > 0) {
+                len = lp->l_used;
+                if (off >= len) {
+                        if (lp == curbp->b_linep)
+                                break;
+                        total += 1;             /* The newline.         */
+                        --n;
+                        lp = lp->l_fp;
+                        off = 0;
+                } else {
+                        step = u8_dec(&lp->l_text[off], len-off, &cp);
+                        if (step <= 0)
+                                step = 1;
+                        total += step;
+                        off += step;
+                        --n;
+                }
+        }
+        return (total);
+}
+
+/*
+ * The current buffer changed in a way that alters the top file bar (the
+ * changed marker or the file name).  Ask every window showing the buffer
+ * to repaint it.
+ */
+touchbar()
+{
+    register WINDOW *wp;
+
+    wp = wheadp;
+    while (wp != NULL) {
+        if (wp->w_bufp == curbp)
+            wp->w_flag |= WFTITLE;
+        wp = wp->w_wndp;
+    }
+}
+
+/*
  * Delete line "lp". Fix all of the links that might point at it (they are
  * moved to offset 0 of the next line. Unlink the line from whatever buffer it
  * might be in. Release the memory. The buffers are updated too; the magic
@@ -106,7 +162,7 @@ register int    flag;
         if (curbp->b_nwnd != 1)                 /* Ensure hard.         */
                 flag = WFHARD;
         if ((curbp->b_flag&BFCHG) == 0) {       /* First change, so     */
-                flag |= WFMODE;                 /* update mode lines.   */
+                touchbar();                     /* update the file bar. */
                 curbp->b_flag |= BFCHG;
         }
         wp = wheadp;
@@ -254,6 +310,8 @@ lnewline()
                 }
                 wp = wp->w_wndp;
         }
+        if (curbp->b_nlines >= 0)
+                ++curbp->b_nlines;
         return (TRUE);
 }
 
@@ -342,8 +400,11 @@ ldelnewline()
         lp1 = curwp->w_dotp;
         lp2 = lp1->l_fp;
         if (lp2 == curbp->b_linep) {            /* At the buffer end.   */
-                if (lp1->l_used == 0)           /* Blank line.          */
+                if (lp1->l_used == 0) {         /* Blank line.          */
                         lfree(lp1);
+                        if (curbp->b_nlines > 0)
+                                --curbp->b_nlines;
+                }
                 return (TRUE);
         }
         if (lp2->l_used <= lp1->l_size-lp1->l_used) {
@@ -369,6 +430,8 @@ ldelnewline()
                 lp1->l_fp = lp2->l_fp;
                 lp2->l_fp->l_bp = lp1;
                 free((char *) lp2);
+                if (curbp->b_nlines > 0)
+                        --curbp->b_nlines;
                 return (TRUE);
         }
         if ((lp3=lalloc(lp1->l_used+lp2->l_used)) == NULL)
@@ -404,6 +467,8 @@ ldelnewline()
         }
         free((char *) lp1);
         free((char *) lp2);
+        if (curbp->b_nlines > 0)
+                --curbp->b_nlines;
         return (TRUE);
 }
 

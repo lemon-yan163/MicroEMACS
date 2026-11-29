@@ -214,7 +214,7 @@ delfword(f, n)
         }
         curwp->w_dotp = dotp;
         curwp->w_doto = doto;
-        return (ldelete(size, TRUE));
+        return (ldelete(lbytes(dotp, doto, size), TRUE));
 }
 
 /*
@@ -245,7 +245,7 @@ delbword(f, n)
         }
         if (forwchar(FALSE, 1) == FALSE)
                 return (FALSE);
-        return (ldelete(size, TRUE));
+        return (ldelete(lbytes(curwp->w_dotp, curwp->w_doto, size), TRUE));
 }
 
 /*
@@ -254,18 +254,11 @@ delbword(f, n)
  */
 inword()
 {
-        register int    c;
+        int    cp;
 
-        if (curwp->w_doto == llength(curwp->w_dotp))
+        if (curwp->w_doto >= llength(curwp->w_dotp))
                 return (FALSE);
-        c = lgetc(curwp->w_dotp, curwp->w_doto);
-        if (c>='a' && c<='z')
-                return (TRUE);
-        if (c>='A' && c<='Z')
-                return (TRUE);
-        if (c>='0' && c<='9')
-                return (TRUE);
-        if (c=='$' || c=='_')                   /* For identifiers      */
-                return (TRUE);
-        return (FALSE);
+        u8_dec(&curwp->w_dotp->l_text[curwp->w_doto],
+               llength(curwp->w_dotp)-curwp->w_doto, &cp);
+        return (u8_isword(cp));
 }

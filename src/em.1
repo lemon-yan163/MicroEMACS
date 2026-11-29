@@ -1,0 +1,405 @@
+.TH EM 1 "2026-11-28" "me" "User Commands"
+.ad l
+.nh
+.SH NAME
+.na
+em, me \- MicroEMACS 螢幕文字編輯器
+.SH SYNOPSIS
+.na
+.B em
+.RI [ file ]
+.br
+.B me
+.RI [ file ]
+.SH DESCRIPTION
+.na
+.B em
+與
+.B me
+是同一個可執行檔，也就是這個專案所建置的 MicroEMACS。
+它是一個輕量、全螢幕、以鍵盤操作的文字編輯器，支援 UTF-8
+（簡體中文、繁體中文、日文、韓文等）與 C 語言自動縮排。
+.PP
+.na
+若指定
+.I file
+則會讀入該檔案；否則從空白緩衝區開始。
+.PP
+.na
+畫面最上方是檔案列，格式為
+\fB----FILE:\fR\fI檔案名稱\fR\fB------\fR，右側以 \fB-\fR 填滿；
+緩衝區尚未儲存時檔名前會多一個 \fB*\fR。
+.SH 按鍵表示法
+.na
+.TP
+.na
+.B C\-\fIx\fR
+同時按住 Ctrl 與 \fIx\fR，例如 \fBC\-f\fR 表示 Ctrl-f。
+.TP
+.na
+.B M\-\fIx\fR
+先按 Esc 再按 \fIx\fR（Meta 鍵），例如 \fBM\-f\fR 表示 Esc f。
+.TP
+.na
+.B DEL
+Backspace 或 Delete 鍵。
+.TP
+.na
+.B C\-U \fIn\fR
+數字參數。例如 \fBC\-U 4 C\-f\fR 向右移動四個字元。
+.SH 基本移動
+.na
+.TP
+.na
+.B C\-f
+向前移動一個字元（UTF-8 字元）。
+.TP
+.na
+.B C\-b
+向後移動一個字元。
+.TP
+.na
+.B C\-n
+移到下一行。
+.TP
+.na
+.B C\-p
+移到上一行。
+.TP
+.na
+.B C\-a
+移到行首。
+.TP
+.na
+.B C\-e
+移到行尾。
+.TP
+.na
+.B M\-f
+向前移動一個字。
+.TP
+.na
+.B M\-b
+向後移動一個字。
+.TP
+.na
+.B M\-<
+移到緩衝區開頭。
+.TP
+.na
+.B M\->
+移到緩衝區結尾。
+.TP
+.na
+.B C\-v
+下一頁（預設移動視窗的三分之二）。
+.TP
+.na
+.B M\-v
+上一頁（預設移動視窗的三分之二）。
+.PP
+.na
+游標移出視窗邊界時只滾動一行；過長的行走會水平滾動，
+讓游標保持在可見範圍內。
+.TP
+.na
+.B M\-!
+重新定位游標所在行（置中重繪）。
+.SH 編輯與刪除
+.na
+.TP
+.na
+.B C\-d
+刪除游標後方一個字元；有數字參數時改為剪下（kill）。
+.TP
+.na
+.B C\-h
+.br
+.B DEL
+刪除游標前方一個字元；有數字參數時改為剪下。
+.TP
+.na
+.B M\-d
+向前剪下一個字。
+.TP
+.na
+.B M\-DEL
+.br
+.B M\-C\-h
+向後剪下一個字。
+.TP
+.na
+.B C\-k
+剪下游標到行尾；若已在行尾則剪下換行。
+.TP
+.na
+.B C\-o
+插入一個空行，游標留在原行。
+.TP
+.na
+.B C\-t
+交換游標前後的兩個字元。
+.TP
+.na
+.B C\-i
+插入 Tab；\fBC\-U 0 C\-i\fR 使用真正的 Tab，
+\fBC\-U \fIn\fR\fB C\-i\fR（\fIn\fR > 1）把 Tab 寬度設為 \fIn\fR。
+.TP
+.na
+.B C\-j
+換行並沿用目前行的縮排（C 模式下使用智慧縮排）。
+.TP
+.na
+.B C\-m
+.br
+.B Enter
+插入換行；C 模式下自動縮排。
+.TP
+.na
+.B C\-q
+引用下一個輸入字元，原樣插入。
+.TP
+.na
+.B C\-x C\-o
+刪除游標附近的空白行。
+.TP
+.na
+.B M\-u
+把下一個字轉成大寫。
+.TP
+.na
+.B M\-l
+把下一個字轉成小寫。
+.TP
+.na
+.B M\-c
+把下一個字的首字母大寫。
+.TP
+.na
+.B C\-x C\-u
+把區域轉成大寫。
+.TP
+.na
+.B C\-x C\-l
+把區域轉成小寫。
+.SH 標記、區域與剪貼
+.na
+.TP
+.na
+.B C\-@
+.br
+.B C\-Space
+設定標記（mark）。
+.TP
+.na
+.B M\-.
+設定標記。
+.TP
+.na
+.B C\-x C\-x
+交換游標與標記的位置。
+.TP
+.na
+.B C\-w
+剪下標記與游標之間的區域。
+.TP
+.na
+.B M\-w
+複製標記與游標之間的區域到剪貼緩衝區。
+.TP
+.na
+.B C\-y
+貼上（yank）剪貼緩衝區內容。
+.SH 搜尋
+.na
+.TP
+.na
+.B C\-s
+向前搜尋。直接按 Enter 可重複上次的樣式。
+.TP
+.na
+.B C\-r
+向後搜尋。
+.SH 檔案
+.na
+.TP
+.na
+.B C\-x C\-r
+把檔案讀入目前緩衝區。
+.TP
+.na
+.B C\-x C\-v
+開啟或切換到檔案。
+.TP
+.na
+.B C\-x C\-f
+修改目前緩衝區的檔名。
+.TP
+.na
+.B C\-x C\-w
+另存新檔。
+.TP
+.na
+.B C\-x C\-s
+儲存目前檔案。
+.TP
+.na
+.B C\-z
+快速儲存（若有修改）並離開。
+.TP
+.na
+.B C\-x C\-c
+離開編輯器；有未儲存的修改時會詢問。
+.SH 視窗與緩衝區
+.na
+.TP
+.na
+.B C\-x 1
+只保留目前視窗。
+.TP
+.na
+.B C\-x 2
+水平分割目前視窗。
+.TP
+.na
+.B C\-x n
+切換到下一個視窗。
+.TP
+.na
+.B C\-x p
+切換到上一個視窗。
+.TP
+.na
+.B C\-x z
+放大目前視窗。
+.TP
+.na
+.B C\-x C\-z
+縮小目前視窗。
+.TP
+.na
+.B C\-x C\-n
+把視窗往下移動。
+.TP
+.na
+.B C\-x C\-p
+把視窗往上移動。
+.TP
+.na
+.B C\-x b
+切換緩衝區。
+.TP
+.na
+.B C\-x k
+刪除緩衝區。
+.TP
+.na
+.B C\-x C\-b
+列出所有緩衝區。
+.TP
+.na
+.B C\-x L
+切換左側行號欄（預設開啟）。
+.SH 鍵盤巨集與其他
+.na
+.TP
+.na
+.B C\-x (
+開始錄製鍵盤巨集。
+.TP
+.na
+.B C\-x )
+結束錄製。
+.TP
+.na
+.B C\-x e
+執行鍵盤巨集；可搭配數字參數重複執行。
+.TP
+.na
+.B C\-x =
+顯示游標位置、所在字元與檔案百分比。
+.TP
+.na
+.B C\-x f
+設定 fill column；之後輸入空白超過此欄寬時自動換行。
+.TP
+.na
+.B C\-l
+重繪螢幕。
+.TP
+.na
+.B C\-g
+中止目前操作。
+.PP
+.na
+在提示列（例如 Write file:、Search:、Quit [y/n]?）中，\fBESC\fR 或 \fBC\-g\fR 會放棄目前的提示，不做任何修改。
+.PP
+.na
+\fBC\-c\fR 與 \fBC\-z\fR 不綁定任何功能；在提示列輸入時也會被忽略，
+因此不會意外啟動子 shell 或暫停編輯器。
+.TP
+.na
+.B C\-x !
+執行一個外部命令。
+.SH UTF-8
+.na
+編輯器以 UTF-8 儲存檔案。中日韓等東亞寬字元佔兩欄，
+組合字元不佔欄位；游標移動、刪除、搜尋、按字移動與
+kill/yank 都以完整字元為單位。
+.SH C 自動縮排
+.na
+預設縮排寬度為 4 欄；\fBC\-U 0 C\-i\fR 可切回真正的 Tab。
+.PP
+.na
+開啟下列副檔名的檔案時會進入 C 模式：
+.PP
+.na
+.nf
+.c  .h  .cc  .cpp  .cxx  .hpp  .hh  .hxx
+.fi
+.PP
+.na
+在 C 模式下：
+.IP \(bu 2
+Enter 與 C\-j 會沿用目前行的縮排。
+.IP \(bu 2
+行尾為 \fB{\fR，或型別／控制結構標頭以 \fB)\fR 結尾時，多縮一級。
+.IP \(bu 2
+輸入 \fB}\fR 時，自動對齊到對應的 \fB{\fR 所在行。
+.IP \(bu 2
+在自動縮排的空行上輸入 \fB{\fR，會退回標頭所在欄位。
+.IP \(bu 2
+在縮排後輸入 \fB#\fR，會移到第 0 欄（方便寫前置處理指令）。
+.SH 行號與捲動
+.na
+畫面左側預設顯示行號欄，欄寬隨檔案總行數自動調整；
+\fBC\-x L\fR 可切換行號欄的顯示。
+.PP
+.na
+\fBC\-v\fR 與 \fBM\-v\fR 每次捲動視窗的三分之二。
+游標移出視窗邊界時只捲動一行，不會把畫面重新置中；
+過長的行走會水平捲動，讓游標保持在可見範圍內。
+.SH 結束狀態
+.na
+.TP
+.na
+.B 0
+正常結束。
+.TP
+.na
+.B 1
+初始化失敗（記憶體或終端機）。
+.SH 檔案
+.na
+.TP
+.na
+.I /usr/local/bin/em
+編輯器本體（與 \fBme\fR 相同）。
+.SH 另見
+.na
+.BR vi (1),
+.BR nano (1),
+.BR emacs (1)
+.SH 作者
+.na
+此版本源自 Dave G. Conroy 1985 年的 MicroEMACS，

@@ -181,10 +181,10 @@ onlywind(f, n)
                 --i;
                 lp = lback(lp);
         }
-        curwp->w_toprow = 0;
-        curwp->w_ntrows = term.t_nrow-1;
+        curwp->w_toprow = 1;                    /* Below the file bar.  */
+        curwp->w_ntrows = term.t_nrow-2;        /* Bar and message line.*/
         curwp->w_linep  = lp;
-        curwp->w_flag  |= WFMODE|WFHARD;
+        curwp->w_flag  |= WFMODE|WFTITLE|WFHARD;
         return (TRUE);
 }
 
@@ -219,8 +219,8 @@ splitwind(f, n)
         wp->w_marko = curwp->w_marko;
         wp->w_flag  = 0;
         wp->w_force = 0;
-        ntru = (curwp->w_ntrows-1) / 2;         /* Upper size           */
-        ntrl = (curwp->w_ntrows-1) - ntru;      /* Lower size           */
+        ntru = curwp->w_ntrows / 2;             /* Upper size           */
+        ntrl = curwp->w_ntrows - ntru;          /* Lower size           */
         lp = curwp->w_linep;
         ntrd = 0;
         while (lp != curwp->w_dotp) {
@@ -229,12 +229,10 @@ splitwind(f, n)
         }
         lp = curwp->w_linep;
         if (ntrd <= ntru) {                     /* Old is upper window. */
-                if (ntrd == ntru)               /* Hit mode line.       */
-                        lp = lforw(lp);
                 curwp->w_ntrows = ntru;
                 wp->w_wndp = curwp->w_wndp;
                 curwp->w_wndp = wp;
-                wp->w_toprow = curwp->w_toprow+ntru+1;
+                wp->w_toprow = curwp->w_toprow+ntru;
                 wp->w_ntrows = ntrl;
         } else {                                /* Old is lower window  */
                 wp1 = NULL;
@@ -250,7 +248,6 @@ splitwind(f, n)
                 wp->w_wndp   = curwp;
                 wp->w_toprow = curwp->w_toprow;
                 wp->w_ntrows = ntru;
-                ++ntru;                         /* Mode line.           */
                 curwp->w_toprow += ntru;
                 curwp->w_ntrows  = ntrl;
                 while (ntru--)
@@ -258,8 +255,11 @@ splitwind(f, n)
         }
         curwp->w_linep = lp;                    /* Adjust the top lines */
         wp->w_linep = lp;                       /* if necessary.        */
-        curwp->w_flag |= WFMODE|WFHARD;
-        wp->w_flag |= WFMODE|WFHARD;
+        while (lback(lp) != curbp->b_linep)
+                lp = lback(lp);
+        wp->w_linep = lp;                       /* Both from the top.   */
+        curwp->w_flag |= WFMODE|WFTITLE|WFHARD;
+        wp->w_flag |= WFMODE|WFTITLE|WFHARD;
         return (TRUE);
 }
 
@@ -305,8 +305,8 @@ enlargewind(f, n)
         }
         curwp->w_ntrows += n;
         adjwp->w_ntrows -= n;
-        curwp->w_flag |= WFMODE|WFHARD;
-        adjwp->w_flag |= WFMODE|WFHARD;
+        curwp->w_flag |= WFMODE|WFTITLE|WFHARD;
+        adjwp->w_flag |= WFMODE|WFTITLE|WFHARD;
         return (TRUE);
 }
 
@@ -351,8 +351,8 @@ shrinkwind(f, n)
         }
         curwp->w_ntrows -= n;
         adjwp->w_ntrows += n;
-        curwp->w_flag |= WFMODE|WFHARD;
-        adjwp->w_flag |= WFMODE|WFHARD;
+        curwp->w_flag |= WFMODE|WFTITLE|WFHARD;
+        adjwp->w_flag |= WFMODE|WFTITLE|WFHARD;
         return (TRUE);
 }
 
