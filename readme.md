@@ -75,6 +75,17 @@ prompts, so they can never start a sub-shell or suspend the editor.
 
 Press ESC (or C-G) at any prompt to cancel it; nothing is changed.
 
+## Windows
+
+A native MinGW build uses the Windows console backend (`src/ntterm.c`).  It
+reads and writes Unicode through the wide console API, so UTF-8 text
+(including CJK), Unicode keyboard input and UTF-8 file names work.  Console
+resizes are noticed, and files changed on disk by another program are
+detected.  The normal `make` target builds `me.exe` under MinGW/MSYS2.
+
+For a POSIX terminal environment, Cygwin/MSYS2 also work and use the ANSI
+backend with all of the features above.
+
 ## Line numbers and scrolling
 
 A line number gutter is shown on the left by default.  Its width follows the

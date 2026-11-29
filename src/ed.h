@@ -20,14 +20,16 @@
 #define RAINBOW 0                       /* Use Rainbow fast video.      */
 #define TERMCAP 0                       /* Use TERMCAP                  */
 
-#if defined(__CYGWIN__) || defined(__linux__)
+#if defined(__CYGWIN__) || defined(__MSYS__) || defined(__linux__)
     #define ANSI    1
     #define V7      1
     #define MSDOS   0
+    #define WIN32   0
 #elif defined(_WIN32) || defined(_WIN64)
     #define MSDOS   1
     #define ANSI    0
     #define V7      0
+    #define WIN32   1
 #else
     error "unknown system"
 #endif
@@ -122,7 +124,7 @@ typedef struct  BUFFER {
         int     b_nlines;               /* Cached line count, -1 unknown */
         char    b_fname[NFILEN];        /* File name                    */
         char    b_bname[NBUFN];         /* Buffer name                  */
-#if     V7
+#if     V7 || WIN32
         time_t  b_mtime;                /* File time at last read/write */
         time_t  b_ctime;                /* File status change time      */
         long    b_size;                 /* File size at last read/write */

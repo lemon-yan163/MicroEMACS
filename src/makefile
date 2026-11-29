@@ -4,12 +4,12 @@ CC  = gcc
 CFLAGS = -std=c89 -Os -s -fomit-frame-pointer       -fno-ident -fno-asynchronous-unwind-tables
 
 ifeq ($(OS), Windows_NT)
-    LDFLAGS = -s -flto
+    LDFLAGS = -s
     EXE     = me.exe
 
     #check to see if cygwin
     ifeq ($(findstring .exe,$(SHELL)),)
-        LDFLAGS = -s -flto
+        LDFLAGS = -s
         EXE     = me
     endif
 else

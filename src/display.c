@@ -19,6 +19,11 @@
 #undef  CTRL                            /* <sys/ioctl.h> has its own    */
 #endif
 
+#if     WIN32
+extern  int     ntwinsize();
+extern  void    ntsyncsize();
+#endif
+
 #define WFDEBUG 0                       /* Window flag debug. */
 
 typedef struct  VIDEO {
@@ -191,6 +196,9 @@ vtsync()
 
     term.t_nrow = nrow;
     term.t_ncol = ncol;
+#if     WIN32
+    ntsyncsize(nrow, ncol);
+#endif
 
     layout();
 
@@ -323,6 +331,12 @@ static int vtrows()
     if (w.ws_row > 0)                   /* Remember the last size. */
         rows = w.ws_row;
     return (rows > 0 ? rows : term.t_nrow);
+#elif   WIN32
+    int     rows, cols;
+
+    if (ntwinsize(&rows, &cols))
+        return (rows);
+    return (term.t_nrow);
 #else
     return (term.t_nrow);
 #endif
@@ -342,6 +356,12 @@ static int vtcols()
     if (w.ws_col > 0)
         cols = w.ws_col;
     return (cols > 0 ? cols : term.t_ncol);
+#elif   WIN32
+    int     rows, cols;
+
+    if (ntwinsize(&rows, &cols))
+        return (cols);
+    return (term.t_ncol);
 #else
     return (term.t_ncol);
 #endif

@@ -4,7 +4,7 @@
  * "termio.c". It compiles into nothing if not an ANSI device.
  */
 
-#if !defined(_WIN32) && !defined(_WIN64)
+#if !defined(_WIN32) || defined(__CYGWIN__) || defined(__MSYS__)
 
 #include <stdio.h>
 #include <termios.h>

@@ -411,6 +411,8 @@ char    *buf;
         int d;
 
         c = (*term.t_getchar)();
+        if (c == KEYTICK)               /* Windows timer, not a key.    */
+                return (0);
         if (c < 0)
                 return (0);
         if (c >= 0x100) {                       /* Special key code.     */

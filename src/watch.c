@@ -12,10 +12,28 @@
 #include        <stdio.h>
 #include        "ed.h"
 
-#if     V7
+#if     V7 || WIN32
 
 #include        <sys/stat.h>
+#if     V7
 #include        <unistd.h>
+#define WSTAT   struct stat
+#define wstat   stat
+#else
+#include        <windows.h>
+#define WSTAT   struct _stat64
+static int w32stat(fn, st)
+char    *fn;
+WSTAT   *st;
+{
+        WCHAR   wfn[1024];
+
+        if (MultiByteToWideChar(CP_UTF8, 0, fn, -1, wfn, 1024) <= 0)
+                return (-1);
+        return (_wstat64(wfn, st));
+}
+#define wstat   w32stat
+#endif
 
 /*
  * Forget the remembered signature of buffer "bp".  A zero inode means that
@@ -43,17 +61,22 @@ watch_stat(bp, fname)
 register BUFFER *bp;
 char    *fname;
 {
-        struct  stat    st;
+        WSTAT   st;
 
         if ((bp->b_flag&BFTEMP) != 0 || fname[0] == 0
-        ||  stat(fname, &st) != 0)
+        ||  wstat(fname, &st) != 0)
                 return (watch_forget(bp));
         bp->b_mtime = st.st_mtime;
         bp->b_ctime = st.st_ctime;
         bp->b_size  = (long) st.st_size;
         bp->b_ino   = (long) st.st_ino;
+#if     V7
         bp->b_mtim  = (long) st.st_mtim.tv_nsec;
         bp->b_ctim  = (long) st.st_ctim.tv_nsec;
+#else
+        bp->b_mtim  = 0;
+        bp->b_ctim  = 0;
+#endif
         bp->b_flag &= ~BFEXTCHG;
         return (TRUE);
 }
@@ -66,19 +89,30 @@ static int
 watch_differs(bp)
 register BUFFER *bp;
 {
-        struct  stat    st;
+        WSTAT   st;
 
-        if ((bp->b_flag&BFTEMP) != 0 || bp->b_fname[0] == 0
-        ||  bp->b_ino == 0)
+        if ((bp->b_flag&BFTEMP) != 0 || bp->b_fname[0] == 0)
                 return (FALSE);
-        if (stat(bp->b_fname, &st) != 0)
+#if     V7
+        if (bp->b_ino == 0)
                 return (FALSE);
-        return (st.st_mtime != bp->b_mtime
-        ||      st.st_ctime != bp->b_ctime
-        ||      (long) st.st_size != bp->b_size
-        ||      (long) st.st_ino  != bp->b_ino
-        ||      (long) st.st_mtim.tv_nsec != bp->b_mtim
+#else
+        if (bp->b_mtime == 0 && bp->b_size == 0)
+                return (FALSE);
+#endif
+        if (wstat(bp->b_fname, &st) != 0)
+                return (FALSE);
+        if (st.st_mtime != bp->b_mtime
+        ||  st.st_ctime != bp->b_ctime
+        ||  (long) st.st_size != bp->b_size
+        ||  (long) st.st_ino  != bp->b_ino)
+                return (TRUE);
+#if     V7
+        return ((long) st.st_mtim.tv_nsec != bp->b_mtim
         ||      (long) st.st_ctim.tv_nsec != bp->b_ctim);
+#else
+        return (FALSE);
+#endif
 }
 
 /*

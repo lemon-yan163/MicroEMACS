@@ -6,15 +6,42 @@
 #include        <stdio.h>
 #include        "ed.h"
 
+#if     WIN32
+#include        <windows.h>
+#endif
+
 FILE    *ffp;                           /* File pointer, all functions. */
 
 /*
  * Open a file for reading.
  */
+#if     WIN32
+/*
+ * Open a file whose name is UTF-8, which is what the editor stores.
+ * The ANSI fopen() would use the current code page instead.
+ */
+static FILE *w32fopen(fn, mode)
+char    *fn;
+char    *mode;
+{
+        WCHAR   wfn[1024];
+        WCHAR   wmode[8];
+
+        if (MultiByteToWideChar(CP_UTF8, 0, fn, -1, wfn, 1024) <= 0)
+                return (NULL);
+        if (MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 8) <= 0)
+                return (NULL);
+        return (_wfopen(wfn, wmode));
+}
+#define ffopen(fn, mode)        w32fopen(fn, mode)
+#else
+#define ffopen(fn, mode)        fopen(fn, mode)
+#endif
+
 ffropen(fn)
 char    *fn;
 {
-        if ((ffp=fopen(fn, "r")) == NULL)
+        if ((ffp=ffopen(fn, "r")) == NULL)
                 return (FIOFNF);
         setvbuf(ffp, NULL, _IOFBF, 1024 * 1024);
         return (FIOSUC);
@@ -33,7 +60,7 @@ char    *fn;
         if ((fd=creat(fn, 0666, "rfm=var", "rat=cr")) < 0
         || (ffp=fdopen(fd, "w")) == NULL) {
 #else
-        if ((ffp=fopen(fn, "w")) == NULL) {
+        if ((ffp=ffopen(fn, "w")) == NULL) {
 #endif
                 mlwrite("Cannot open file for writing");
                 return (FIOERR);
