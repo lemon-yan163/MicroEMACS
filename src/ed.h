@@ -121,6 +121,7 @@ typedef struct  BUFFER {
         struct  LINE *b_linep;          /* Link to the header LINE      */
         char    b_nwnd;                 /* Count of windows on buffer   */
         char    b_flag;                 /* Flags                        */
+        char    b_imode;                /* Automatic indentation mode   */
         int     b_nlines;               /* Cached line count, -1 unknown */
         char    b_fname[NFILEN];        /* File name                    */
         char    b_bname[NBUFN];         /* Buffer name                  */
@@ -136,8 +137,18 @@ typedef struct  BUFFER {
 
 #define BFTEMP  0x01                    /* Internal temporary buffer    */
 #define BFCHG   0x02                    /* Changed since last write     */
-#define BFCMODE 0x04                    /* C auto-indent and brace match */
 #define BFEXTCHG 0x08                   /* Changed outside the editor    */
+
+/*
+ * Automatic indentation modes.  The mode is chosen from the file name and
+ * kept in BUFFER.b_imode.  IM_C covers C and the many languages with the
+ * same brace based layout.
+ */
+#define IM_NONE 0                       /* Plain newline behaviour      */
+#define IM_C    1                       /* C, C++, Java, JS, Go, Rust   */
+#define IM_PYTHON 2                     /* Python style colon blocks    */
+#define IM_MARKUP 3                     /* HTML and XML elements        */
+#define IM_SHELL 4                      /* Bourne style shell scripts   */
 
 /*
  * The starting position of a region, and the size of the region in
@@ -257,12 +268,10 @@ extern  int     watch_stat();           /* Remember a file's signature  */
 extern  int     watch_forget();         /* Forget a file's signature    */
 
 /*
- * C style automatic indentation, adapted from the uEmacs implementation.
+ * Automatic indentation, adapted from the uEmacs C implementation.
  */
-extern  int     cmode_name();           /* Does this name want C mode?  */
-extern  int     cinsert();              /* Newline with C indentation   */
-extern  int     insbrace();             /* Insert "} " at brace column  */
-extern  int     insopenbrace();         /* Insert "{" at header column  */
-extern  int     inspound();             /* Insert "#" at column zero    */
+extern  int     indent_mode_name();     /* Indent mode for a file name  */
+extern  int     autoindent();           /* Newline with indentation     */
+extern  int     autoinsert();           /* Insert with mode rules       */
 
 void mlwrite(char *fmt, ...);

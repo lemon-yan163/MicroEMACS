@@ -252,9 +252,9 @@ newline(f, n)
         if (n < 0)
                 return (FALSE);
         if (n == 1
-        &&  (curbp->b_flag&BFCMODE) != 0
+        &&  curbp->b_imode != IM_NONE
         &&  curwp->w_dotp != curbp->b_linep)
-                return (cinsert());
+                return (autoindent());
         while (n--) {
                 lp = curwp->w_dotp;
                 if (llength(lp) == curwp->w_doto
@@ -313,9 +313,9 @@ indent(f, n)
         if (n < 0)
                 return (FALSE);
         if (n == 1
-        &&  (curbp->b_flag&BFCMODE) != 0
+        &&  curbp->b_imode != IM_NONE
         &&  curwp->w_dotp != curbp->b_linep)
-                return (cinsert());
+                return (autoindent());
         while (n--) {
                 nicol = 0;
                 for (i=0; i<llength(curwp->w_dotp); ++i) {

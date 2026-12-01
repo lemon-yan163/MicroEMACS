@@ -47,18 +47,30 @@ East Asian characters are treated as two screen columns, and cursor motion,
 deletion, word motion, searching and the kill buffer operate on whole
 characters instead of individual bytes.
 
-## C automatic indentation
+## Automatic indentation
 
-C source files (`.c`, `.h`, `.cc`, `.cpp`, `.cxx`, `.hpp`, `.hh`, `.hxx`)
-get the same automatic indentation as uEmacs.  Indentation uses four
-columns by default (`C-U 0 C-I` switches to real tabs):
+Source files get automatic indentation chosen from the file name.  Four
+columns are used by default (`C-U 0 C-I` switches to real tabs):
 
-- `Enter` and `C-J` copy the indentation of the current line.
-- A line ending in `{`, or a type/control header ending in `)`, indents one
-  more level.
-- A closing `}` is aligned with the line that opened it.
-- A `{` typed on an auto-indented line moves back to the header's column.
-- A `#` typed after indentation moves to column zero.
+- C and the brace based languages (`.c`, `.h`, `.cc`, `.cpp`, `.java`,
+  `.js`, `.jsx`, `.ts`, `.tsx`, `.go`, `.rs`, `.cs`, `.kt`, `.swift`,
+  `.php`, `.css`, `.json`, ...) use the uEmacs C rules: `Enter` and `C-J`
+  copy the indentation of the current line; a line ending in `{`, or a
+  type/control header ending in `)`, indents one more level; a closing
+  `}` is aligned with the line that opened it; a `{` typed on an
+  auto-indented line moves back to the header's column; and a `#` typed
+  after indentation moves to column zero.
+- Python (`.py`, `.pyw`, `.pyi`, ...) copies the current indentation and
+  adds one level after a line ending in `:`.  Typing the colon of an
+  `else`, `elif`, `except`, `finally` or `case` line moves that line one
+  level back to the left.
+- HTML and XML (`.html`, `.htm`, `.xml`, `.svg`, ...) indent inside an
+  unclosed element, do not indent after void or self-closing elements,
+  and align a `</...>` closing tag with its opening element.
+- Shell scripts (`.sh`, `.bash`, `.zsh`, `.bashrc`, ...) indent after
+  `then`, `do`, `else`, `{`, `(` and `case` patterns, return to the
+  pattern level after `;;`, and align `fi`, `done`, `esac` and `}` with
+  the matching block.
 
 The mode is recognised from the file name alone.  Other files keep the
 plain newline behaviour; `C-J` still copies indentation there.

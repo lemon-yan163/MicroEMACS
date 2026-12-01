@@ -472,17 +472,7 @@ execute(c, f, n)
                         return (n<0 ? FALSE : TRUE);
                 }
                 thisflag = 0;                   /* For the future.      */
-                if ((curbp->b_flag&BFCMODE) != 0) {
-                        if (c == '}')
-                                status = insbrace(n, c);
-                        else if (c == '{')
-                                status = insopenbrace(n, c);
-                        else if (c == '#')
-                                status = inspound();
-                        else
-                                status = linsert(n, c);
-                } else
-                        status = linsert(n, c);
+                status = autoinsert(c, n);
                 lastflag = thisflag;
                 return (status);
         }

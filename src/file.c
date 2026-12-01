@@ -32,39 +32,95 @@ char    *b;
 }
 
 /*
- * Does this file name ask for C mode?  This is the same set of suffixes
- * that the uEmacs highlighter treats as C and its relatives.
+ * Is "dot" one of the suffixes in the NULL terminated "list"?
  */
-int cmode_name(fn)
+static int suffix_in(dot, list)
+char    *dot;
+char    *list[];
+{
+        int     i;
+
+        for (i = 0; list[i] != NULL; ++i)
+                if (ext_eq(dot, list[i]))
+                        return (TRUE);
+        return (FALSE);
+}
+
+/*
+ * Pick an automatic indentation mode from the file name.  The C mode is
+ * shared by all of the brace based languages; Python, markup and shell
+ * scripts have their own rules.
+ */
+int indent_mode_name(fn)
 char    *fn;
 {
+        static char *c_suffixes[] = {
+                ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx",
+                ".m", ".mm", ".ino", ".proto",
+                ".java", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
+                ".go", ".rs", ".cs", ".kt", ".kts", ".swift", ".scala",
+                ".dart", ".groovy", ".gradle", ".php",
+                ".css", ".scss", ".less",
+                ".json", ".jsonc", ".json5",
+                NULL
+        };
+        static char *py_suffixes[] = {
+                ".py", ".pyw", ".pyi", ".pyx", ".pxd", NULL
+        };
+        static char *markup_suffixes[] = {
+                ".html", ".htm", ".xhtml", ".xml", ".xsl", ".xslt",
+                ".svg", ".rss", ".atom", ".plist", ".xaml", ".dtd", ".xsd",
+                ".csproj", ".props", ".targets", ".resx", NULL
+        };
+        static char *shell_suffixes[] = {
+                ".sh", ".bash", ".zsh", ".ksh", ".bats", ".command", NULL
+        };
         char    *cp;
         char    *dot;
         char    *slash;
+        char    *base;
 
         if (fn == NULL || *fn == 0)
-                return (FALSE);
+                return (IM_NONE);
 
         dot = NULL;
         slash = NULL;
         for (cp = fn; *cp != 0; ++cp) {
-                if (*cp == '/') {
+                if (*cp == '/' || *cp == '\\') {
                         slash = cp;
                         dot = NULL;
                 } else if (*cp == '.')
                         dot = cp;
         }
-        if (dot == NULL || (slash != NULL && dot < slash))
-                return (FALSE);
+        base = (slash == NULL) ? fn : slash + 1;
 
-        return (ext_eq(dot, ".c")
-        ||      ext_eq(dot, ".h")
-        ||      ext_eq(dot, ".cc")
-        ||      ext_eq(dot, ".cpp")
-        ||      ext_eq(dot, ".cxx")
-        ||      ext_eq(dot, ".hpp")
-        ||      ext_eq(dot, ".hh")
-        ||      ext_eq(dot, ".hxx"));
+        /*
+         * Dot files and a few well known names have no useful suffix.
+         */
+        if (ext_eq(base, ".bashrc")
+        ||  ext_eq(base, ".bash_profile")
+        ||  ext_eq(base, ".bash_login")
+        ||  ext_eq(base, ".profile")
+        ||  ext_eq(base, ".zshrc")
+        ||  ext_eq(base, ".zprofile")
+        ||  ext_eq(base, ".zlogin")
+        ||  ext_eq(base, ".kshrc")
+        ||  ext_eq(base, "PKGBUILD")
+        ||  ext_eq(base, "APKBUILD")
+        ||  ext_eq(base, "configure"))
+                return (IM_SHELL);
+
+        if (dot == NULL)
+                return (IM_NONE);
+        if (suffix_in(dot, py_suffixes))
+                return (IM_PYTHON);
+        if (suffix_in(dot, markup_suffixes))
+                return (IM_MARKUP);
+        if (suffix_in(dot, shell_suffixes))
+                return (IM_SHELL);
+        if (suffix_in(dot, c_suffixes))
+                return (IM_C);
+        return (IM_NONE);
 }
 
 /*
@@ -250,11 +306,10 @@ int     confirm;
         }
         if ((s=bclear(bp, confirm)) != TRUE)    /* Might be old.        */
                 return (s);
-        bp->b_flag &= ~(BFTEMP|BFCHG|BFCMODE);
+        bp->b_flag &= ~(BFTEMP|BFCHG);
         strcpy(bp->b_fname, fname);
         watch_forget(bp);                       /* Drop the old name.   */
-        if (cmode_name(fname))
-                bp->b_flag |= BFCMODE;
+        bp->b_imode = indent_mode_name(fname);
         if ((s=ffropen(fname)) == FIOERR)       /* Hard file open.      */
                 goto out;
         if (s == FIOFNF) {                      /* File not found.      */
@@ -399,9 +454,8 @@ filewrite(f, n)
                 return (s);
         if ((s=writeout(fname)) == TRUE) {
                 strcpy(curbp->b_fname, fname);
-                curbp->b_flag &= ~(BFCHG|BFCMODE);
-                if (cmode_name(fname))
-                        curbp->b_flag |= BFCMODE;
+                curbp->b_flag &= ~BFCHG;
+                curbp->b_imode = indent_mode_name(fname);
                 wp = wheadp;                    /* Update mode lines.   */
                 while (wp != NULL) {
                         if (wp->w_bufp == curbp)
@@ -505,9 +559,7 @@ filename(f, n)
                 strcpy(curbp->b_fname, "");
         else
                 strcpy(curbp->b_fname, fname);
-        curbp->b_flag &= ~BFCMODE;
-        if (cmode_name(curbp->b_fname))
-                curbp->b_flag |= BFCMODE;
+        curbp->b_imode = indent_mode_name(curbp->b_fname);
         watch_stat(curbp, curbp->b_fname);       /* Watch the new name.  */
         wp = wheadp;                            /* Update mode lines.   */
         while (wp != NULL) {

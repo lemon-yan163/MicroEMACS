@@ -332,6 +332,7 @@ register char   *bname;
                 bp->b_markp = NULL;
                 bp->b_marko = 0;
                 bp->b_flag  = bflag;
+                bp->b_imode = IM_NONE;
                 bp->b_nwnd  = 0;
                 bp->b_nlines = 0;
                 bp->b_linep = lp;
