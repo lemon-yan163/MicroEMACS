@@ -211,6 +211,8 @@ linsert(n, c)
                         lp2->l_text[i] = c;
                 curwp->w_dotp = lp2;
                 curwp->w_doto = n;
+                if (curbp->b_nlines >= 0)
+                        ++curbp->b_nlines;
                 return (TRUE);
         }
         doto = curwp->w_doto;                   /* Save for later.      */

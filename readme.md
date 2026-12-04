@@ -1,22 +1,65 @@
 # MicroEmacs
 
-This is Dave Conroy's venerable/ubiquitous December 1985 version of microemacs/uemacs, with minimal updates to allow it to compile on Windows 7+, Linux, Cygwin and MSYS2.
+This is Dave Conroy's venerable/ubiquitous December 1985 version of
+microemacs/uemacs, with updates to let it compile and run on modern Linux,
+Cygwin, MSYS2 and Windows consoles.  It is still a small, full-screen,
+keyboard-driven editor with no external dependencies.
 
-To build, simply run make.  It should compile on Linux or Windows.
+[简体中文](readme.zh-CN.md)
 
-To install the built editor system wide as both `me` and `em`:
+Run `me [file]` or `em [file]` to start the editor.
+
+## Building
+
+The makefile is in `src/`.  From the top of the repository:
 
 ```sh
+make -C src
+```
+
+or:
+
+```sh
+cd src
 make
-sudo make install
+```
+
+The result is `src/me` on Linux and POSIX terminals, and usually
+`src/me.exe` on native Windows builds.  GNU make and a C89 compiler (gcc by
+default) are needed.  There are no curses or termcap dependencies.
+
+The makefile and `ed.h` currently recognise Linux, Cygwin/MSYS2 and Windows.
+Other systems need a port.
+
+## Installing
+
+To install `me`, `em` and the manual page:
+
+```sh
+sudo make -C src install
 ```
 
 The default prefix is `/usr/local`, so the binaries go to
-`/usr/local/bin/me` and `/usr/local/bin/em`.  Use
-`sudo make install PREFIX=/usr` (or another prefix) to install elsewhere.
-If an existing `em` is found in the target directory, it is removed and
+`/usr/local/bin/me` and `/usr/local/bin/em`, and the manual page to
+`/usr/local/share/man/man1/em.1`.  Use `PREFIX=/usr` or another prefix to
+install elsewhere.  An existing `em` in the target directory is removed and
 replaced, even when it is a symbolic link.
-The command reference is installed as a manual page; view it with:
+
+`make -C src uninstall` removes the installed files.
+
+For a per-user install without root, if `~/.local/bin` is in `PATH`:
+
+```sh
+mkdir -p ~/.local/bin
+install -m 755 src/me ~/.local/bin/me
+ln -sf me ~/.local/bin/em
+```
+
+The install target uses POSIX `install` and `ln`; on native Windows, copy
+`me.exe` to a directory in `PATH` instead.
+
+The command reference is installed as a manual page.  The current `src/em.1`
+is written in Traditional Chinese:
 
 ```sh
 man em
@@ -24,19 +67,12 @@ man em
 
 or `man me`.
 
-For a per-user install without root, if `~/.local/bin` is in `PATH`:
+## Screenshots
 
-```sh
-install -m 755 me ~/.local/bin/me
-ln -sf me ~/.local/bin/em
-```
-
-Compiles to a 30k .exe on 64-bit Windows; 39k executable on 64-bit Linux.
-
-Running on Ubuntu20.4 under WSL:
+Running on Ubuntu 20.4 under WSL:
 ![WSL-Ubuntu20.4](images/WSL-Ubuntu20.4.png)
 
-Running on Windows10:
+Running on Windows 10:
 ![Windows10](images/me-win10.png)
 
 ## UTF-8 support
@@ -47,10 +83,18 @@ East Asian characters are treated as two screen columns, and cursor motion,
 deletion, word motion, searching and the kill buffer operate on whole
 characters instead of individual bytes.
 
+Files are assumed to be UTF-8.  There is no encoding conversion, and a UTF-8
+BOM is not stripped.  Malformed UTF-8 is treated as single Latin-1 bytes so
+that the editor never gets stuck or walks off the end of a line.
+
+On Windows, file names are converted to wide characters before opening, so
+UTF-8 paths work with the native console build.
+
 ## Automatic indentation
 
 Source files get automatic indentation chosen from the file name.  Four
-columns are used by default (`C-U 0 C-I` switches to real tabs):
+columns are used by default (`C-U 0 C-I` switches to real tabs; `C-U n C-I`
+with `n` greater than 1 changes the tab width):
 
 - C and the brace based languages (`.c`, `.h`, `.cc`, `.cpp`, `.java`,
   `.js`, `.jsx`, `.ts`, `.tsx`, `.go`, `.rs`, `.cs`, `.kt`, `.swift`,
@@ -72,20 +116,34 @@ columns are used by default (`C-U 0 C-I` switches to real tabs):
   pattern level after `;;`, and align `fi`, `done`, `esac` and `}` with
   the matching block.
 
-The mode is recognised from the file name alone.  Other files keep the
-plain newline behaviour; `C-J` still copies indentation there.
+The mode is recognised from the file name alone.  Other files keep the plain
+newline behaviour; `C-J` still copies indentation there.
 
 ## Top bar
 
 The top screen row is a file bar of the form `----FILE:name------` filled to
-the right edge with `-`.  A `*` before the name marks unsaved changes.
-There is no mode line at the bottom; the bottom screen line is left for
-messages.
+the right edge with `-`.  A `*` before the name marks unsaved changes, and a
+`!` marks a file that changed on disk.  There is no mode line at the bottom;
+the bottom screen line is left for messages.
 
-Control-C and Control-Z are not bound to anything and are ignored at
-prompts, so they can never start a sub-shell or suspend the editor.
+Control-C and Control-Z are not bound to anything and are ignored while
+editing and at prompts, so they can never start a sub-shell or suspend the
+editor.
 
 Press ESC (or C-G) at any prompt to cancel it; nothing is changed.
+
+## Files changed on disk
+
+Open files are checked about twice a second.  If another program changes a
+file, the buffer is marked with `!` in the file bar.  When that buffer is
+visible, the editor asks:
+
+    File changed on disk. Load modified file? [y/n]?
+
+Answering `y` replaces the buffer with the version on disk and discards
+unsaved edits in that buffer.  Answering `n` or pressing C-G keeps the current
+contents.  Nothing is reloaded automatically, and a buffer that is not visible
+is asked about when it is next displayed.
 
 ## Windows
 
@@ -106,4 +164,21 @@ number of lines in the buffer, and `C-X L` toggles it on and off.
 `C-V` and `M-V` scroll by two thirds of a window.  When the cursor moves just
 past the top or bottom edge only one line is scrolled, so the view does not
 jump to the middle.  Long lines scroll horizontally to keep the cursor
-visible.
+visible.  Terminal resizes are noticed and the screen is rebuilt.
+
+## Keys
+
+The command set is the original MicroEMACS one.  The notable additions and
+changes are `C-X L` for the line number gutter and the deliberate ignoring of
+`C-C` and `C-Z`.  The full command list is in `man em` (or `man me`).
+
+## History
+
+The original December 1985 Usenet posting is in `1985-original/`, and
+`changes.txt` records the earlier changes made to compile the code on modern
+systems.
+
+## License
+
+MicroEMACS was written by Dave G. Conroy in 1985.  See `LICENSE` for the
+repository license; `src/` also contains its own `LICENSE`.
