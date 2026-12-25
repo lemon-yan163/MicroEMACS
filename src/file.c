@@ -194,6 +194,7 @@ filevisit(f, n)
                         while (i-- && lback(lp)!=curbp->b_linep)
                                 lp = lback(lp);
                         curwp->w_linep = lp;
+                        curwp->w_topo = 0;
                         curwp->w_flag |= WFMODE|WFTITLE|WFHARD;
                         mlwrite("[Old buffer]");
                         return (TRUE);
@@ -307,7 +308,8 @@ int     confirm;
         if ((s=bclear(bp, confirm)) != TRUE)    /* Might be old.        */
                 return (s);
         bp->b_flag &= ~(BFTEMP|BFCHG);
-        strcpy(bp->b_fname, fname);
+        strncpy(bp->b_fname, fname, NFILEN-1);
+        bp->b_fname[NFILEN-1] = 0;
         watch_forget(bp);                       /* Drop the old name.   */
         bp->b_imode = indent_mode_name(fname);
         if ((s=ffropen(fname)) == FIOERR)       /* Hard file open.      */
@@ -348,6 +350,7 @@ out:
         for (wp=wheadp; wp!=NULL; wp=wp->w_wndp) {
                 if (wp->w_bufp == bp) {
                         wp->w_linep = lforw(bp->b_linep);
+                        wp->w_topo  = 0;
                         wp->w_dotp  = lforw(bp->b_linep);
                         wp->w_doto  = 0;
                         wp->w_markp = NULL;
@@ -404,6 +407,8 @@ char    fname[];
 {
         register char   *cp1;
         register char   *cp2;
+        int             cp;
+        register int    step;
 
         cp1 = &fname[0];
         while (*cp1 != 0)
@@ -422,16 +427,24 @@ char    fname[];
                 --cp1;
 #endif
 #if     MSDOS || WIN32
-        while (cp1!=&fname[0] && cp1[-1]!=':' && cp1[-1]!='\\')
+        while (cp1!=&fname[0] && cp1[-1]!=':' && cp1[-1]!='\\'
+        &&     cp1[-1]!='/')
                 --cp1;
 #endif
 #if     V7 || LINUX
-        while (cp1!=&fname[0] && cp1[-1]!='/')
+        while (cp1!=&fname[0] && cp1[-1]!='/' && cp1[-1]!='\\')
                 --cp1;
 #endif
         cp2 = &bname[0];
-        while (cp2!=&bname[NBUFN-1] && *cp1!=0 && *cp1!=';')
-                *cp2++ = *cp1++;
+        while (cp2 < &bname[NBUFN-1] && *cp1!=0 && *cp1!=';') {
+                step = u8_dec(cp1, (int) strlen(cp1), &cp);
+                if (step <= 0)
+                        step = 1;
+                if (cp2 + step > &bname[NBUFN-1])
+                        break;
+                while (step-- > 0)
+                        *cp2++ = *cp1++;
+        }
         *cp2 = 0;
 }
 
@@ -453,7 +466,8 @@ filewrite(f, n)
         if ((s=mlreply("Write file: ", fname, NFILEN)) != TRUE)
                 return (s);
         if ((s=writeout(fname)) == TRUE) {
-                strcpy(curbp->b_fname, fname);
+                strncpy(curbp->b_fname, fname, NFILEN-1);
+                curbp->b_fname[NFILEN-1] = 0;
                 curbp->b_flag &= ~BFCHG;
                 curbp->b_imode = indent_mode_name(fname);
                 wp = wheadp;                    /* Update mode lines.   */
@@ -557,8 +571,10 @@ filename(f, n)
                 return (s);
         if (s == FALSE)
                 strcpy(curbp->b_fname, "");
-        else
-                strcpy(curbp->b_fname, fname);
+        else {
+                strncpy(curbp->b_fname, fname, NFILEN-1);
+                curbp->b_fname[NFILEN-1] = 0;
+        }
         curbp->b_imode = indent_mode_name(curbp->b_fname);
         watch_stat(curbp, curbp->b_fname);       /* Watch the new name.  */
         wp = wheadp;                            /* Update mode lines.   */

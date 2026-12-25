@@ -35,11 +35,11 @@
 #endif
 #define CVMVAS  1                       /* C-V, M-V arg. in screens.    */
 
-#define NFILEN  80                      /* # of bytes, file name        */
-#define NBUFN   16                      /* # of bytes, buffer name      */
+#define NFILEN  1024                    /* # of bytes, file name        */
+#define NBUFN   64                      /* # of bytes, buffer name      */
 #define NLINE   256                     /* # of bytes, line             */
 #define NKBDM   256                     /* # of strokes, keyboard macro */
-#define NPAT    80                      /* # of bytes, pattern          */
+#define NPAT    256                     /* # of bytes, pattern          */
 #define HUGE    1000                    /* Huge number                  */
 
 #define AGRAVE  0x60                    /* M- prefix,   Grave (LK201)   */
@@ -92,6 +92,7 @@ typedef struct  WINDOW {
         int     w_marko;                /* Byte offset for "mark"       */
         int     w_toprow;               /* Origin 0 top row of window   */
         int     w_ntrows;               /* # of rows of text in window  */
+        int     w_topo;                 /* Byte offset of top visual row */
         int     w_force;                /* If NZ, forcing row.          */
         int     w_flag;                 /* Flags.                       */
 }       WINDOW;
@@ -257,6 +258,7 @@ extern  int     bclear();               /* Empty a buffer               */
 extern  int     mlyesno();              /* Ask a yes or no question     */
 extern  int     readin_buffer();        /* Read a file into a buffer    */
 extern  int     vtsync();               /* Rebuild a resized screen     */
+extern  int     page_window();          /* Scroll window by screen rows */
 
 /*
  * Watch files that are open in buffers for changes made outside the editor.

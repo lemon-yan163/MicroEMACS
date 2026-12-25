@@ -21,18 +21,21 @@ static int getpat(pcp)
 int     pcp[];
 {
     register char *p;
+    int     left;
     int     cp;
     int     step;
     int     n;
 
     p = pat;
+    left = (int) strlen(pat);
     n = 0;
-    while (*p != 0 && n < NPAT) {
-        step = u8_dec(p, (int) strlen(p), &cp);
+    while (left > 0 && n < NPAT) {
+        step = u8_dec(p, left, &cp);
         if (step <= 0)
             step = 1;
         pcp[n++] = u8_fold(cp);
         p += step;
+        left -= step;
     }
     return (n);
 }
@@ -65,6 +68,116 @@ int     *cpp;
     return (TRUE);
 }
 
+/* See if pattern pc matches at lp, off; return the position after it. */
+static int match_at(lp, off, pc, np, endp, endo)
+LINE    *lp;
+int     off;
+int     *pc;
+int     np;
+LINE    **endp;
+int     *endo;
+{
+    LINE    *tlp;
+    int     tbo;
+    int     c;
+    int     k;
+
+    tlp = lp;
+    tbo = off;
+    if (nextch(&tlp, &tbo, &c) == FALSE || u8_fold(c) != pc[0])
+        return (FALSE);
+    for (k = 1; k < np; ++k) {
+        if (nextch(&tlp, &tbo, &c) == FALSE || u8_fold(c) != pc[k])
+            return (FALSE);
+    }
+    *endp = tlp;
+    *endo = tbo;
+    return (TRUE);
+}
+
+/*
+ * Search forward from startp, starto.  With use_limit, stop at limitp, limito.
+ */
+static int forw_pass(startp, starto, limitp, limito, use_limit, pc, np,
+                     endp, endo)
+LINE    *startp;
+int     starto;
+LINE    *limitp;
+int     limito;
+int     use_limit;
+int     *pc;
+int     np;
+LINE    **endp;
+int     *endo;
+{
+    LINE    *clp;
+    int     cbo;
+    int     c;
+
+    clp = startp;
+    cbo = starto;
+    for (;;) {
+        if (clp == curbp->b_linep)
+            return (FALSE);
+        if (use_limit && clp == limitp && cbo >= limito)
+            return (FALSE);
+        if (match_at(clp, cbo, pc, np, endp, endo))
+            return (TRUE);
+        if (nextch(&clp, &cbo, &c) == FALSE)
+            return (FALSE);
+    }
+}
+
+/* Remember the last match in the range; reverse search needs its start. */
+static int back_pass(startp, starto, limitp, limito, use_limit, pc, np,
+                     matchp, matcho)
+LINE    *startp;
+int     starto;
+LINE    *limitp;
+int     limito;
+int     use_limit;
+int     *pc;
+int     np;
+LINE    **matchp;
+int     *matcho;
+{
+    LINE    *clp;
+    LINE    *mlp;
+    LINE    *elp;
+    int     cbo;
+    int     mo;
+    int     elo;
+    int     len;
+
+    clp = startp;
+    cbo = starto;
+    mlp = NULL;
+    mo = 0;
+    for (;;) {
+        if (clp == curbp->b_linep)
+            break;
+        if (use_limit && clp == limitp && cbo >= limito)
+            break;
+        len = llength(clp);
+        if (cbo >= len) {
+            clp = lforw(clp);
+            cbo = 0;
+            continue;
+        }
+        if (match_at(clp, cbo, pc, np, &elp, &elo)) {
+            mlp = clp;
+            mo = cbo;
+        }
+        cbo = u8_next(&clp->l_text[0], cbo, len);
+    }
+    if (mlp != NULL) {
+        *matchp = mlp;
+        *matcho = mo;
+        return (TRUE);
+    }
+    return (FALSE);
+}
+
 /*
  * Search forward. Get a search string from the user, and search, beginning at
  * ".", for the string. If found, reset the "." to be just after the match
@@ -72,13 +185,10 @@ int     *cpp;
  */
 forwsearch(f, n)
     {
-    LINE *clp;
-    LINE *tlp;
-    int cbo;
-    int tbo;
-    int c;
-    int c2;
-    register int k;
+    register LINE *origp;
+    LINE *elp;
+    int origo;
+    int elo;
     register int np;
     int pc[NPAT];
     register int s;
@@ -93,28 +203,26 @@ forwsearch(f, n)
         return (FALSE);
         }
 
-    clp = curwp->w_dotp;
-    cbo = curwp->w_doto;
+    origp = curwp->w_dotp;
+    origo = curwp->w_doto;
 
-    while (nextch(&clp, &cbo, &c))
+    if (forw_pass(origp, origo, NULL, 0, FALSE, pc, np, &elp, &elo))
         {
-        if (u8_fold(c) != pc[0])
-            continue;
-
-        tlp = clp;
-        tbo = cbo;
-        for (k = 1; k < np; ++k)
-            {
-            if (nextch(&tlp, &tbo, &c2) == FALSE
-            ||  u8_fold(c2) != pc[k])
-                goto fail;
-            }
-
-        curwp->w_dotp  = tlp;
-        curwp->w_doto  = tbo;
+        curwp->w_dotp  = elp;
+        curwp->w_doto  = elo;
         curwp->w_flag |= WFMOVE;
         return (TRUE);
-fail:;
+        }
+
+    /* Wrap around and search from the top up to where we started. */
+    if (forw_pass(lforw(curbp->b_linep), 0, origp, origo, TRUE,
+                  pc, np, &elp, &elo))
+        {
+        curwp->w_dotp  = elp;
+        curwp->w_doto  = elo;
+        curwp->w_flag |= WFMOVE;
+        mlwrite("Search wrapped");
+        return (TRUE);
         }
 
     mlwrite("Not found");
@@ -128,18 +236,11 @@ fail:;
  */
 backsearch(f, n)
     {
-    LINE *clp;
-    LINE *tlp;
-    register LINE *matchp;
-    int cbo;
-    int tbo;
-    register int matcho;
-    int c;
-    int c2;
-    register int k;
+    register LINE *origp;
+    LINE *matchp;
+    int origo;
+    int matcho;
     register int np;
-    register int good;
-    register int step;
     int pc[NPAT];
     register int s;
 
@@ -153,72 +254,26 @@ backsearch(f, n)
         return (FALSE);
         }
 
-    matchp = NULL;
-    matcho = 0;
-    clp = lforw(curbp->b_linep);
-    cbo = 0;
+    origp = curwp->w_dotp;
+    origo = curwp->w_doto;
 
-    for (;;)
-        {
-        if (curwp->w_dotp == curbp->b_linep) {
-            if (clp == curbp->b_linep)
-                break;
-        } else if (clp == curwp->w_dotp) {
-            if (cbo >= curwp->w_doto)
-                break;
-        } else if (clp == curbp->b_linep)
-            break;
-
-        if (cbo == llength(clp)) {
-            clp = lforw(clp);
-            cbo = 0;
-            if (clp == curbp->b_linep)
-                break;
-            continue;
-        }
-
-        step = u8_dec(&clp->l_text[cbo], llength(clp) - cbo, &c);
-        if (step <= 0)
-            step = 1;
-
-        if (u8_fold(c) == pc[0])
-            {
-            tlp = clp;
-            tbo = cbo;
-            c2 = c;
-            step = u8_dec(&tlp->l_text[tbo], llength(tlp) - tbo, &c2);
-            if (step <= 0)
-                step = 1;
-            tbo += step;
-
-            good = TRUE;
-            for (k = 1; k < np; ++k)
-                {
-                if (nextch(&tlp, &tbo, &c2) == FALSE
-                ||  u8_fold(c2) != pc[k])
-                    {
-                    good = FALSE;
-                    break;
-                    }
-                }
-            if (good)
-                {
-                matchp = clp;
-                matcho = cbo;
-                }
-            }
-
-        step = u8_dec(&clp->l_text[cbo], llength(clp) - cbo, &c);
-        if (step <= 0)
-            step = 1;
-        cbo += step;
-        }
-
-    if (matchp != NULL)
+    if (back_pass(lforw(curbp->b_linep), 0, origp, origo, TRUE,
+                  pc, np, &matchp, &matcho))
         {
         curwp->w_dotp  = matchp;
         curwp->w_doto  = matcho;
         curwp->w_flag |= WFMOVE;
+        return (TRUE);
+        }
+
+    /* No earlier match: wrap and take the last match after the start. */
+    if (back_pass(origp, origo, NULL, 0, FALSE,
+                  pc, np, &matchp, &matcho))
+        {
+        curwp->w_dotp  = matchp;
+        curwp->w_doto  = matcho;
+        curwp->w_flag |= WFMOVE;
+        mlwrite("Search wrapped");
         return (TRUE);
         }
 

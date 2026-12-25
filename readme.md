@@ -87,8 +87,10 @@ Files are assumed to be UTF-8.  There is no encoding conversion, and a UTF-8
 BOM is not stripped.  Malformed UTF-8 is treated as single Latin-1 bytes so
 that the editor never gets stuck or walks off the end of a line.
 
-On Windows, file names are converted to wide characters before opening, so
-UTF-8 paths work with the native console build.
+File names and paths are kept in UTF-8 too, including long Chinese paths,
+and the top file bar displays them directly.  On Windows, file names are
+converted to wide characters before opening, so UTF-8 paths work with the
+native console build.
 
 ## Automatic indentation
 
@@ -126,9 +128,10 @@ the right edge with `-`.  A `*` before the name marks unsaved changes, and a
 `!` marks a file that changed on disk.  There is no mode line at the bottom;
 the bottom screen line is left for messages.
 
-Control-C and Control-Z are not bound to anything and are ignored while
-editing and at prompts, so they can never start a sub-shell or suspend the
-editor.
+`C-C` prompts for a line number and jumps to that line.  Control-Z is not
+bound to anything and is ignored while editing and at prompts, so it can
+never suspend the editor.  Control-C is also ignored while a prompt is
+active.
 
 Press ESC (or C-G) at any prompt to cancel it; nothing is changed.
 
@@ -161,16 +164,30 @@ backend with all of the features above.
 A line number gutter is shown on the left by default.  Its width follows the
 number of lines in the buffer, and `C-X L` toggles it on and off.
 
-`C-V` and `M-V` scroll by two thirds of a window.  When the cursor moves just
-past the top or bottom edge only one line is scrolled, so the view does not
-jump to the middle.  Long lines scroll horizontally to keep the cursor
-visible.  Terminal resizes are noticed and the screen is rebuilt.
+Long lines wrap in the window instead of scrolling sideways.  English text
+breaks at spaces where possible, and Chinese can break between characters.
+UTF-8 sequences, wide characters and combining marks are never split.
+Closing punctuation such as `，。、！？` stays off the start of a row, and
+opening punctuation such as `（《「『` stays off the end.
+
+`C-V` and `M-V` scroll by screen rows, two thirds of a window at a time.
+When the cursor moves just past the top or bottom edge only one row is
+scrolled; after a bigger jump its row is centered in the window.  Terminal
+resizes are noticed and the screen is rebuilt.
+
+## Searching
+
+`C-S` searches forward and `C-R` searches backward; pressing `Enter` repeats
+the last search.  Matching works on whole UTF-8 characters and ignores case.
+At the end or start of the buffer the search wraps around and shows
+`Search wrapped`.
 
 ## Keys
 
 The command set is the original MicroEMACS one.  The notable additions and
-changes are `C-X L` for the line number gutter and the deliberate ignoring of
-`C-C` and `C-Z`.  The full command list is in `man em` (or `man me`).
+changes are `C-X L` for the line number gutter, `C-C` for jumping to a line
+number, and ignoring `C-Z`.  The full command list is in `man em` (or
+`man me`).
 
 ## History
 

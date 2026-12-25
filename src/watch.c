@@ -26,9 +26,9 @@ static int w32stat(fn, st)
 char    *fn;
 WSTAT   *st;
 {
-        WCHAR   wfn[1024];
+        WCHAR   wfn[NFILEN+1];
 
-        if (MultiByteToWideChar(CP_UTF8, 0, fn, -1, wfn, 1024) <= 0)
+        if (MultiByteToWideChar(CP_UTF8, 0, fn, -1, wfn, NFILEN+1) <= 0)
                 return (-1);
         return (_wstat64(wfn, st));
 }

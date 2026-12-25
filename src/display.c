@@ -52,6 +52,7 @@ VIDEO   **pscreen;                      /* Physical screen. */
 static int vtrows();                    /* New terminal size. */
 static int vtcols();
 static void layout();
+static void validate_top();
 
 /*
  * Initialize the data structures used by the display code. The edge vectors
@@ -414,6 +415,7 @@ WINDOW  *wp;
     wp->w_toprow = 1;                   /* Below the file bar.   */
     wp->w_ntrows = term.t_nrow-2;       /* Bar and message line. */
     wp->w_linep  = lp;
+    wp->w_topo   = 0;
     wp->w_flag  |= WFMODE|WFTITLE|WFHARD;
 }
 
@@ -572,99 +574,715 @@ int     gutter;
 }
 
 /*
- * Paint the text of a line starting at display column "offset".  Tabs are
- * expanded relative to the text area, not to the gutter, and a wide
- * character or tab cut by a horizontal scroll contributes its visible
- * blanks only.
+ * Width of the text area of a window, excluding the line number gutter.
  */
-static void render_text(lp, offset)
-LINE    *lp;
-int     offset;
+static int text_width(wp)
+WINDOW  *wp;
 {
-    register int    len;
-    register int    i;
-    register int    col;
-    register int    end;
-    int             cp;
-    register int    step;
-    register int    w;
+        int     g;
+        int     w;
 
-    len = llength(lp);
-    i = 0;
-    col = 0;
-    while (i < len) {
-        step = u8_dec(&lp->l_text[i], len - i, &cp);
-        if (step <= 0)
-            step = 1;
-
-        if (cp == '\t')
-            end = (col | TABMASK) + 1;
-        else if (cp < 0x20 || cp == 0x7F)
-            end = col + 2;
-        else {
-            w = u8_width(cp);
-            if (w == 0) {                   /* Combining mark.      */
-                int base;
-                int composed;
-
-                if (vtcol > 0) {
-                    base = vscreen[vtrow]->v_text[vtcol-1];
-                    composed = u8_compose(base, cp);
-                    if (composed != 0)
-                        vscreen[vtrow]->v_text[vtcol-1] = composed;
-                }
-                i += step;
-                continue;
-            }
-            end = col + w;
-        }
-
-        if (end <= offset) {                /* Entirely to the left. */
-            col = end;
-            i += step;
-            continue;
-        }
-        if (col < offset) {                 /* Cut by the left edge. */
-            vtspaces(end - offset);
-            col = end;
-            i += step;
-            continue;
-        }
-
-        if (cp == '\t')
-            vtspaces(end - col);
-        else if (cp < 0x20 || cp == 0x7F) {
-            vtputc('^');
-            vtputc(cp ^ 0x40);
-        } else
-            vtputc(cp);
-        col = end;
-        i += step;
-    }
+        g = line_number_gutter(wp->w_bufp);
+        w = term.t_ncol - g;
+        if (w < 1)
+                w = 1;
+        return (w);
 }
 
 /*
- * Paint one row of the screen: the line number gutter and then the text.
- * A NULL line means there is no text on this row.
+ * Display column occupied by the first "off" bytes of a line.
  */
-static void paint_row(row, lp, num, gutter, offset)
+static int line_col_to(lp, off)
+LINE    *lp;
+int     off;
+{
+        int     i;
+        int     len;
+        int     col;
+        int     cp;
+        int     step;
+
+        col = 0;
+        i = 0;
+        len = llength(lp);
+        if (off > len)
+                off = len;
+        while (i < off) {
+                step = u8_dec(&lp->l_text[i], len - i, &cp);
+                if (step <= 0)
+                        step = 1;
+                col = u8_coladv(cp, col);
+                i += step;
+        }
+        return (col);
+}
+
+/*
+ * Punctuation that should not begin a wrapped row: closing brackets and
+ * sentence punctuation, so a break is never placed before them.
+ */
+static int no_break_before(cp)
+int     cp;
+{
+        switch (cp) {
+        case ')': case ']': case '}': case ',': case '.': case ';':
+        case ':': case '!': case '?':
+        case 0x2014: case 0x2019: case 0x201D: case 0x2026:
+        case 0x3001: case 0x3002: case 0x3009: case 0x300B:
+        case 0x300D: case 0x300F: case 0x3011: case 0x3015:
+        case 0x3017: case 0x3019: case 0x301B: case 0x301E:
+        case 0x301F: case 0xFF01: case 0xFF09: case 0xFF0C:
+        case 0xFF0E: case 0xFF1A: case 0xFF1B: case 0xFF1F:
+        case 0xFF3D: case 0xFF5D: case 0xFF60: case 0xFF63:
+                return (TRUE);
+        }
+        return (FALSE);
+}
+
+/*
+ * Punctuation that should not end a wrapped row: opening brackets and
+ * quotes.
+ */
+static int no_break_after(cp)
+int     cp;
+{
+        switch (cp) {
+        case '(': case '[': case '{':
+        case 0x2018: case 0x201C:
+        case 0x3008: case 0x300A: case 0x300C: case 0x300E:
+        case 0x3010: case 0x3014: case 0x3016: case 0x3018:
+        case 0x301A: case 0x301D: case 0xFF08: case 0xFF3B:
+        case 0xFF5B: case 0xFF5F: case 0xFF62:
+                return (TRUE);
+        }
+        return (FALSE);
+}
+
+/*
+ * Find where a wrapped screen row ends.  Prefer spaces and breaks between
+ * wide characters, but never split UTF-8 or combining characters.  Closing
+ * punctuation stays off the next row and opening punctuation stays off the
+ * end of this one.
+ */
+static void row_segment(bp, lp, start, startcol, width, endp, endcolp)
+BUFFER  *bp;
+LINE    *lp;
+int     start;
+int     startcol;
+int     width;
+int     *endp;
+int     *endcolp;
+{
+        int     len;
+        int     i;
+        int     col;
+        int     cp;
+        int     prevcp;
+        int     step;
+        int     newcol;
+        int     lastbreak;
+        int     lastbreakcol;
+        int     any;
+        int     seen;
+        int     haveprev;
+        int     brk;
+        int     prevstart;
+        int     prevstartcol;
+        int     curstart;
+        int     curstartcol;
+
+        if (lp == NULL || lp == bp->b_linep || start < 0) {
+                *endp = start;
+                *endcolp = startcol;
+                return;
+        }
+        len = llength(lp);
+        if (start >= len) {
+                *endp = start;
+                *endcolp = startcol;
+                return;
+        }
+
+        i = start;
+        col = startcol;
+        lastbreak = -1;
+        lastbreakcol = 0;
+        any = 0;
+        seen = 0;
+        haveprev = 0;
+        prevcp = 0;
+        prevstart = start;
+        prevstartcol = startcol;
+        while (i < len) {
+                curstart = i;
+                curstartcol = col;
+                step = u8_dec(&lp->l_text[i], len - i, &cp);
+                if (step <= 0)
+                        step = 1;
+
+                if (haveprev) {
+                        brk = FALSE;
+                        if (prevcp == ' ' || prevcp == '\t') {
+                                if (seen)
+                                        brk = TRUE;
+                        } else if (u8_width(cp) != 0
+                        &&     !no_break_before(cp)
+                        &&     !no_break_after(prevcp)
+                        &&     (u8_width(prevcp) >= 2
+                        ||      u8_width(cp) >= 2)) {
+                                brk = TRUE;
+                        }
+                        if (brk) {
+                                lastbreak = i;
+                                lastbreakcol = col;
+                        }
+                }
+
+                newcol = u8_coladv(cp, col);
+                if (any && newcol - startcol > width) {
+                        if (lastbreak > start) {
+                                *endp = lastbreak;
+                                *endcolp = lastbreakcol;
+                                return;
+                        }
+                        /*
+                         * No word boundary is available (a very long
+                         * token).  Still keep closing punctuation off the
+                         * next row and opening punctuation off this row by
+                         * moving the preceding character down with it,
+                         * provided that leaves at least one character.
+                         */
+                        if (haveprev
+                        &&  prevstart > start
+                        &&  (no_break_before(cp)
+                        ||   no_break_after(prevcp))) {
+                                *endp = prevstart;
+                                *endcolp = prevstartcol;
+                                return;
+                        }
+                        *endp = i;
+                        *endcolp = col;
+                        return;
+                }
+                i += step;
+                col = newcol;
+                any = 1;
+                if (cp != ' ' && cp != '\t')
+                        seen = 1;
+                prevstart = curstart;
+                prevstartcol = curstartcol;
+                prevcp = cp;
+                haveprev = 1;
+        }
+        *endp = i;
+        *endcolp = col;
+}
+
+/*
+ * Advance to the next screen row after "lp, off".  A line that fills the
+ * width exactly gets one empty row so that the end-of-line cursor has
+ * somewhere to sit; the header line is a single empty row.
+ */
+static void row_next(bp, lp, off, col, end, endcol, width, nlp, noff, ncol)
+BUFFER  *bp;
+LINE    *lp;
+int     off;
+int     col;
+int     end;
+int     endcol;
+int     width;
+LINE    **nlp;
+int     *noff;
+int     *ncol;
+{
+        int     len;
+        int     rowcols;
+
+        if (lp == NULL || lp == bp->b_linep) {
+                *nlp = NULL;
+                *noff = 0;
+                *ncol = 0;
+                return;
+        }
+        len = llength(lp);
+        if (off >= len) {               /* Empty line or synthetic row. */
+                *nlp = lforw(lp);
+                *noff = 0;
+                *ncol = 0;
+                return;
+        }
+        rowcols = endcol - col;
+        if (end < len) {
+                *nlp = lp;
+                *noff = end;
+                *ncol = endcol;
+                return;
+        }
+        if (end == len && rowcols >= width) {
+                *nlp = lp;
+                *noff = len;
+                *ncol = endcol;
+                return;
+        }
+        *nlp = lforw(lp);
+        *noff = 0;
+        *ncol = 0;
+}
+
+/* Find the screen row and its start offset/column for byte offset off. */
+static void locate_cursor(bp, lp, off, width, rowstart, rowstartcol, rowidx)
+BUFFER  *bp;
+LINE    *lp;
+int     off;
+int     width;
+int     *rowstart;
+int     *rowstartcol;
+int     *rowidx;
+{
+        int     len;
+        int     start;
+        int     scol;
+        int     end;
+        int     endcol;
+        int     idx;
+        int     rowcols;
+
+        if (lp == NULL || lp == bp->b_linep) {
+                *rowstart = 0;
+                *rowstartcol = 0;
+                *rowidx = 0;
+                return;
+        }
+        len = llength(lp);
+        start = 0;
+        scol = 0;
+        idx = 0;
+        if (len == 0) {
+                *rowstart = 0;
+                *rowstartcol = 0;
+                *rowidx = 0;
+                return;
+        }
+        for (;;) {
+                if (start >= len) {
+                        *rowstart = start;
+                        *rowstartcol = scol;
+                        *rowidx = idx;
+                        return;
+                }
+                row_segment(bp, lp, start, scol, width, &end, &endcol);
+                rowcols = endcol - scol;
+                if (off < end) {
+                        *rowstart = start;
+                        *rowstartcol = scol;
+                        *rowidx = idx;
+                        return;
+                }
+                if (off == end) {
+                        if (end == len) {
+                                if (rowcols >= width) {
+                                        start = end;
+                                        scol = endcol;
+                                        ++idx;
+                                        *rowstart = start;
+                                        *rowstartcol = scol;
+                                        *rowidx = idx;
+                                        return;
+                                }
+                                *rowstart = start;
+                                *rowstartcol = scol;
+                                *rowidx = idx;
+                                return;
+                        }
+                        start = end;
+                        scol = endcol;
+                        ++idx;
+                        continue;
+                }
+                start = end;
+                scol = endcol;
+                ++idx;
+        }
+}
+
+/*
+ * Return the last visual row of the logical line "lp".
+ */
+static void last_row_of(bp, lp, width, rstart, rcol)
+BUFFER  *bp;
+LINE    *lp;
+int     width;
+int     *rstart;
+int     *rcol;
+{
+        int     len;
+        int     start;
+        int     scol;
+        int     end;
+        int     endcol;
+        int     rowcols;
+
+        if (lp == NULL || lp == bp->b_linep) {
+                *rstart = 0;
+                *rcol = 0;
+                return;
+        }
+        len = llength(lp);
+        start = 0;
+        scol = 0;
+        if (len == 0) {
+                *rstart = 0;
+                *rcol = 0;
+                return;
+        }
+        for (;;) {
+                row_segment(bp, lp, start, scol, width, &end, &endcol);
+                rowcols = endcol - scol;
+                if (end < len) {
+                        start = end;
+                        scol = endcol;
+                        continue;
+                }
+                if (end == len && rowcols >= width) {
+                        *rstart = len;
+                        *rcol = endcol;
+                        return;
+                }
+                *rstart = start;
+                *rcol = scol;
+                return;
+        }
+}
+
+/*
+ * Find the screen row before "lp, off".  Returns FALSE at the first row.
+ */
+static int prev_row_state(bp, lp, off, width, plp, poff, pcol)
+BUFFER  *bp;
+LINE    *lp;
+int     off;
+int     width;
+LINE    **plp;
+int     *poff;
+int     *pcol;
+{
+        LINE    *prev;
+        int     len;
+        int     start;
+        int     scol;
+        int     end;
+        int     endcol;
+        int     rowcols;
+        int     prevstart;
+        int     prevcol;
+        int     haveprev;
+
+        if (lp == NULL)
+                return (FALSE);
+        if (lp == bp->b_linep) {
+                prev = lback(lp);
+                if (prev == bp->b_linep)
+                        return (FALSE);
+                last_row_of(bp, prev, width, poff, pcol);
+                *plp = prev;
+                return (TRUE);
+        }
+        if (off <= 0) {
+                prev = lback(lp);
+                if (prev == bp->b_linep)
+                        return (FALSE);
+                last_row_of(bp, prev, width, poff, pcol);
+                *plp = prev;
+                return (TRUE);
+        }
+
+        len = llength(lp);
+        start = 0;
+        scol = 0;
+        haveprev = FALSE;
+        prevstart = 0;
+        prevcol = 0;
+        for (;;) {
+                if (start == off) {
+                        if (haveprev) {
+                                *plp = lp;
+                                *poff = prevstart;
+                                *pcol = prevcol;
+                                return (TRUE);
+                        }
+                        break;
+                }
+                if (start > off || start >= len)
+                        break;
+                row_segment(bp, lp, start, scol, width, &end, &endcol);
+                rowcols = endcol - scol;
+                /* off may be the end of the line or its empty row. */
+                if (end == off && end == len) {
+                        *plp = lp;
+                        *poff = start;
+                        *pcol = scol;
+                        return (TRUE);
+                }
+                haveprev = TRUE;
+                prevstart = start;
+                prevcol = scol;
+                if (end < len) {
+                        start = end;
+                        scol = endcol;
+                        continue;
+                }
+                if (end == len && rowcols >= width) {
+                        start = len;
+                        scol = endcol;
+                        continue;
+                }
+                break;
+        }
+        /* "off" should be a segment start; fall back to previous line. */
+        prev = lback(lp);
+        if (prev == bp->b_linep)
+                return (FALSE);
+        last_row_of(bp, prev, width, poff, pcol);
+        *plp = prev;
+        return (TRUE);
+}
+
+/*
+ * Advance a visual row state by one screen row.  A NULL result means there
+ * are no more rows below (the header line is the empty row at EOF).
+ */
+static void step_forward(bp, lp, off, width, nlp, noff)
+BUFFER  *bp;
+LINE    *lp;
+int     off;
+int     width;
+LINE    **nlp;
+int     *noff;
+{
+        int     col;
+        int     end;
+        int     endcol;
+        int     ncol;
+
+        if (lp == NULL) {
+                *nlp = NULL;
+                *noff = 0;
+                return;
+        }
+        if (lp == bp->b_linep) {
+                *nlp = NULL;
+                *noff = 0;
+                return;
+        }
+        col = line_col_to(lp, off);
+        row_segment(bp, lp, off, col, width, &end, &endcol);
+        row_next(bp, lp, off, col, end, endcol, width, nlp, noff, &ncol);
+}
+
+/*
+ * Scroll window "wp" by "n" screen rows and put dot on the new top row.
+ * Don't scroll past the end if that would leave less than a full window.
+ */
+int page_window(wp, n)
+WINDOW  *wp;
+int     n;
+{
+        BUFFER  *bp;
+        LINE    *lp;
+        LINE    *nlp;
+        LINE    *plp;
+        int     width;
+        int     off;
+        int     noff;
+        int     poff;
+        int     pcol;
+        int     k;
+        int     count;
+        int     deficit;
+
+        bp = wp->w_bufp;
+        width = text_width(wp);
+        validate_top(wp, width);
+        lp = wp->w_linep;
+        off = wp->w_topo;
+        if (lp == NULL) {
+                lp = bp->b_linep;
+                off = 0;
+        }
+
+        if (n > 0) {
+                for (k = 0; k < n; ++k) {
+                        step_forward(bp, lp, off, width, &nlp, &noff);
+                        if (nlp == NULL)
+                                break;
+                        lp = nlp;
+                        off = noff;
+                }
+                if (n > 0) {
+                        count = 0;
+                        nlp = lp;
+                        noff = off;
+                        while (nlp != NULL && count < wp->w_ntrows) {
+                                ++count;
+                                step_forward(bp, nlp, noff, width,
+                                             &plp, &poff);
+                                nlp = plp;
+                                noff = poff;
+                        }
+                        deficit = wp->w_ntrows - count;
+                        while (deficit-- > 0) {
+                                if (prev_row_state(bp, lp, off, width,
+                                                   &plp, &poff, &pcol)
+                                == FALSE)
+                                        break;
+                                lp = plp;
+                                off = poff;
+                        }
+                }
+        } else if (n < 0) {
+                for (k = 0; k < -n; ++k) {
+                        if (prev_row_state(bp, lp, off, width,
+                                           &plp, &poff, &pcol) == FALSE)
+                                break;
+                        lp = plp;
+                        off = poff;
+                }
+        }
+
+        wp->w_linep = lp;
+        wp->w_topo = off;
+        wp->w_dotp = lp;
+        wp->w_doto = off;
+        wp->w_flag |= WFHARD;
+        return (TRUE);
+}
+
+/* Fix up w_topo after edits or wrapping changes and align it to a row start. */
+static void validate_top(wp, width)
+WINDOW  *wp;
+int     width;
+{
+        BUFFER  *bp;
+        int     len;
+        int     off;
+        int     rstart;
+        int     rcol;
+        int     ridx;
+
+        bp = wp->w_bufp;
+        if (wp->w_linep == NULL)
+                wp->w_linep = bp->b_linep;
+        if (wp->w_linep == bp->b_linep) {
+                wp->w_topo = 0;
+                return;
+        }
+        len = llength(wp->w_linep);
+        off = wp->w_topo;
+        if (off < 0 || off > len)
+                off = 0;
+        while (off > 0 && off < len
+        &&     (((unsigned char) wp->w_linep->l_text[off]) & 0xC0) == 0x80)
+                --off;
+        if (off > 0 && off < len) {
+                int cp;
+                int step;
+
+                step = u8_dec(&wp->w_linep->l_text[off], len - off, &cp);
+                if (step <= 0)
+                        off = 0;
+        }
+        locate_cursor(bp, wp->w_linep, off, width, &rstart, &rcol, &ridx);
+        wp->w_topo = rstart;
+}
+
+/* Draw bytes start..end of lp.  startcol keeps tab stops consistent. */
+static void render_segment(lp, start, end, startcol, gutter)
+LINE    *lp;
+int     start;
+int     end;
+int     startcol;
+int     gutter;
+{
+        int     i;
+        int     col;
+        int     cp;
+        int     step;
+        int     w;
+        int     base;
+        int     composed;
+        int     nextcol;
+
+        i = start;
+        col = startcol;
+        while (i < end) {
+                step = u8_dec(&lp->l_text[i], end - i, &cp);
+                if (step <= 0)
+                        step = 1;
+                if (cp == '\t') {
+                        nextcol = (col | TABMASK) + 1;
+                        vtspaces(nextcol - col);
+                        col = nextcol;
+                } else if (cp < 0x20 || cp == 0x7F) {
+                        vtputc('^');
+                        vtputc(cp ^ 0x40);
+                        col += 2;
+                } else {
+                        w = u8_width(cp);
+                        if (w == 0) {
+                                if (vtcol > gutter) {
+                                        base = vscreen[vtrow]->v_text[vtcol-1];
+                                        composed = u8_compose(base, cp);
+                                        if (composed != 0)
+                                                vscreen[vtrow]->v_text[vtcol-1] = composed;
+                                }
+                                i += step;
+                                continue;
+                        }
+                        vtputc(cp);
+                        col = u8_coladv(cp, col);
+                }
+                i += step;
+        }
+}
+
+/*
+ * Paint one wrapped visual row: gutter number (zero means continuation)
+ * followed by a byte slice of a logical line.
+ */
+static void paint_segment_row(row, lp, start, end, startcol, num, gutter)
 int     row;
 LINE    *lp;
+int     start;
+int     end;
+int     startcol;
 int     num;
 int     gutter;
-int     offset;
 {
-    if (row < 0 || row >= term.t_nrow)
-        return;
-    vscreen[row]->v_flag |= VFCHG;
-    vtmove(row, 0);
-    if (gutter > 0) {
-        vtlineno(num, gutter);
-        vtmove(row, gutter);
-    }
-    if (lp != NULL)
-        render_text(lp, offset);
-    vteeol();
+        if (row < 0 || row >= term.t_nrow)
+                return;
+        vscreen[row]->v_flag |= VFCHG;
+        vtmove(row, 0);
+        if (gutter > 0) {
+                if (num > 0)
+                        vtlineno(num, gutter);
+                else
+                        vtspaces(gutter);
+                vtmove(row, gutter);
+        }
+        if (lp != NULL)
+                render_segment(lp, start, end, startcol, gutter);
+        vteeol();
+}
+
+/*
+ * Paint an empty continuation row (past end of buffer, or after the header
+ * line).  It only blanks the gutter and text area.
+ */
+static void paint_blank_row(row, gutter)
+int     row;
+int     gutter;
+{
+        paint_segment_row(row, NULL, 0, 0, 0, 0, gutter);
 }
 
 /*
@@ -684,149 +1302,274 @@ togglelinenumbers(f, n)
 }
 
 /*
- * Make sure that the display is right. This is a three part process. First,
- * scan through all of the windows looking for dirty ones. Check the framing,
- * and refresh the screen. Second, make sure that "currow" and "curcol" are
- * correct for the current window. Third, make the virtual and physical
- * screens the same.
+ * Make sure that the display is right.  The window is first framed so that
+ * the cursor's visual row is visible (logical lines may occupy several
+ * screen rows because long lines are soft wrapped), then the visible rows
+ * are painted and the hardware cursor is placed.
  */
 update()
 {
-    register LINE *lp;
-    register LINE *lp0;
     register WINDOW *wp;
     register VIDEO *vp1;
     register VIDEO *vp2;
     register int i;
     register int j;
-    int cp;
-    register int step;
     int gutter;
+    int width;
     int topnum;
     int lineno;
     int row;
     int num;
     int empty;
-    int tw;
-    int margin;
-    int in_view;
-    int oldleft;
+    LINE *slp;
+    LINE *nlp;
+    LINE *dlp;
+    int soff;
+    int scol;
+    int send;
+    int sendcol;
+    int rowcols;
+    int tstart;
+    int tstartcol;
+    int tidx;
+    int topidx;
+    int found;
+    int above;
+    int steps;
+    int hwcol;
+    int curscol;
+    int wasempty;
+    int next_off;
+    int next_col;
 
-    /* First pass: reframe any window whose dot has left the screen. */
+    /*
+     * Reframe any window whose cursor is off screen.  Do this even when
+     * w_flag is zero: moving inside a wrapped line can cross rows without
+     * changing w_dotp.
+     */
     wp = wheadp;
     while (wp != NULL)
         {
-        if (wp->w_flag != 0)
-            {
-            in_view = FALSE;
-            i = 0;
+        width = text_width(wp);
+        validate_top(wp, width);
+            locate_cursor(wp->w_bufp, wp->w_dotp, wp->w_doto, width,
+                          &tstart, &tstartcol, &tidx);
 
-            if ((wp->w_flag & WFFORCE) == 0)
+            slp = wp->w_linep;
+            soff = wp->w_topo;
+            scol = (slp == wp->w_bufp->b_linep || slp == NULL)
+                    ? 0 : line_col_to(slp, soff);
+            found = -1;
+            for (j = 0; j < wp->w_ntrows && slp != NULL; ++j)
                 {
-                lp = wp->w_linep;
-                lp0 = lback(lp);
-                if (lp0 == wp->w_bufp->b_linep)
-                    i = 0;
-                else
+                if (slp == wp->w_dotp && soff == tstart)
                     {
-                    i = -1;
-                    lp = lp0;
+                    found = j;
+                    break;
                     }
-                for (; i <= wp->w_ntrows; ++i)
-                    {
-                    if (lp == wp->w_dotp)
-                        {
-                        if (i < 0 || i == wp->w_ntrows)
-                            break;          /* Just outside: gentle. */
-                        in_view = TRUE;
-                        break;
-                        }
-                    if (lp == wp->w_bufp->b_linep)
-                        break;
-                    lp = lforw(lp);
-                    }
+                row_segment(wp->w_bufp, slp, soff, scol, width, &send, &sendcol);
+                row_next(wp->w_bufp, slp, soff, scol, send, sendcol, width,
+                         &nlp, &next_off, &next_col);
+                slp = nlp;
+                soff = next_off;
+                scol = next_col;
                 }
 
-            if (!in_view)
+            if ((wp->w_flag & WFFORCE) != 0)
                 {
-                if (i == -1)
-                    i = scroll_lines;
-                else if (i == wp->w_ntrows)
-                    i = -scroll_lines;
-                else
-                    i = wp->w_force;
-
-                if (i > 0)
+                /* Explicit reposition: center or put dot on requested row. */
+                if (wp->w_force > 0)
+                    steps = wp->w_force - 1;
+                else if (wp->w_force < 0)
                     {
-                    --i;
-                    if (i >= wp->w_ntrows)
-                        i = wp->w_ntrows - 1;
-                    }
-                else if (i < 0)
-                    {
-                    i += wp->w_ntrows;
-                    if (i < 0)
-                        i = 0;
+                    steps = wp->w_ntrows + wp->w_force;
+                    if (steps < 0)
+                        steps = 0;
                     }
                 else
-                    i = wp->w_ntrows / 2;
-
-                lp = wp->w_dotp;
-                while (i != 0 && lback(lp) != wp->w_bufp->b_linep)
+                    steps = wp->w_ntrows / 2;
+                if (steps >= wp->w_ntrows)
+                    steps = wp->w_ntrows - 1;
+                if (steps < 0)
+                    steps = 0;
+                slp = wp->w_dotp;
+                soff = tstart;
+                scol = tstartcol;
+                while (steps-- > 0)
                     {
-                    --i;
-                    lp = lback(lp);
+                    if (prev_row_state(wp->w_bufp, slp, soff, width,
+                                       &nlp, &next_off, &next_col) == FALSE)
+                        break;
+                    slp = nlp;
+                    soff = next_off;
+                    scol = next_col;
                     }
-                wp->w_linep = lp;
+                wp->w_linep = slp;
+                wp->w_topo = soff;
                 wp->w_flag |= WFHARD;
                 }
-            }
+            else if (found < 0)
+                {
+                /* Work out whether dot is above or below the window. */
+                if (wp->w_linep == wp->w_dotp)
+                    {
+                    locate_cursor(wp->w_bufp, wp->w_linep, wp->w_topo, width,
+                                  &send, &sendcol, &topidx);
+                    above = (topidx > tidx);
+                    }
+                else if (wp->w_linep == wp->w_bufp->b_linep)
+                    {
+                    /* The header line is last: everything else is above. */
+                    above = TRUE;
+                    }
+                else if (wp->w_dotp == wp->w_bufp->b_linep)
+                    {
+                    above = FALSE;
+                    }
+                else
+                    {
+                    above = TRUE;
+                    for (dlp = lforw(wp->w_linep);
+                         dlp != wp->w_bufp->b_linep;
+                         dlp = lforw(dlp))
+                        if (dlp == wp->w_dotp)
+                            {
+                            above = FALSE;
+                            break;
+                            }
+                    }
+
+                if (above)
+                    {
+                    /* One row above the top: scroll by a single row. */
+                    if (prev_row_state(wp->w_bufp, wp->w_linep, wp->w_topo,
+                                       width, &nlp, &next_off, &next_col)
+                    &&  nlp == wp->w_dotp && next_off == tstart)
+                        {
+                        wp->w_linep = nlp;
+                        wp->w_topo = next_off;
+                        }
+                    else
+                        {
+                        slp = wp->w_dotp;
+                        soff = tstart;
+                        scol = tstartcol;
+                        steps = wp->w_ntrows / 2;
+                        while (steps-- > 0)
+                            if (prev_row_state(wp->w_bufp, slp, soff, width,
+                                               &nlp, &next_off, &next_col)
+                            == FALSE)
+                                break;
+                            else
+                                {
+                                slp = nlp;
+                                soff = next_off;
+                                }
+                        wp->w_linep = slp;
+                        wp->w_topo = soff;
+                        }
+                    }
+                else
+                    {
+                    /* If dot is just below the window roll one row, else center. */
+                    slp = wp->w_linep;
+                    soff = wp->w_topo;
+                    scol = (slp == wp->w_bufp->b_linep || slp == NULL)
+                            ? 0 : line_col_to(slp, soff);
+                    for (j = 0; j < wp->w_ntrows && slp != NULL; ++j)
+                        {
+                        row_segment(wp->w_bufp, slp, soff, scol, width,
+                                    &send, &sendcol);
+                        row_next(wp->w_bufp, slp, soff, scol, send, sendcol,
+                                 width, &nlp, &next_off, &next_col);
+                        slp = nlp;
+                        soff = next_off;
+                        scol = next_col;
+                        }
+                    if (slp != NULL && slp == wp->w_dotp && soff == tstart)
+                        {
+                        /* Move top forward by one visual row. */
+                        slp = wp->w_linep;
+                        soff = wp->w_topo;
+                        scol = (slp == wp->w_bufp->b_linep || slp == NULL)
+                                ? 0 : line_col_to(slp, soff);
+                        row_segment(wp->w_bufp, slp, soff, scol, width,
+                                    &send, &sendcol);
+                        row_next(wp->w_bufp, slp, soff, scol, send, sendcol,
+                                 width, &nlp, &next_off, &next_col);
+                        wp->w_linep = nlp;
+                        wp->w_topo = next_off;
+                        }
+                    else
+                        {
+                        slp = wp->w_dotp;
+                        soff = tstart;
+                        steps = wp->w_ntrows / 2;
+                        while (steps-- > 0)
+                            if (prev_row_state(wp->w_bufp, slp, soff, width,
+                                               &nlp, &next_off, &next_col)
+                            == FALSE)
+                                break;
+                            else
+                                {
+                                slp = nlp;
+                                soff = next_off;
+                                }
+                        wp->w_linep = slp;
+                        wp->w_topo = soff;
+                        }
+                    }
+                wp->w_flag |= WFHARD;
+                }
         wp = wp->w_wndp;
         }
 
-    /* Work out the cursor row, column and horizontal scroll position. */
-    lp = curwp->w_linep;
+    /* Work out the cursor row and column in the current window. */
+    width = text_width(curwp);
+    validate_top(curwp, width);
+    locate_cursor(curwp->w_bufp, curwp->w_dotp, curwp->w_doto, width,
+                  &tstart, &tstartcol, &tidx);
+    slp = curwp->w_linep;
+    soff = curwp->w_topo;
+    scol = (slp == curwp->w_bufp->b_linep || slp == NULL)
+            ? 0 : line_col_to(slp, soff);
     currow = curwp->w_toprow;
-    while (lp != curwp->w_dotp)
+    found = 0;
+    for (j = 0; j < curwp->w_ntrows && slp != NULL; ++j)
         {
-        ++currow;
-        lp = lforw(lp);
+        if (slp == curwp->w_dotp && soff == tstart)
+            {
+            currow = curwp->w_toprow + j;
+            found = 1;
+            break;
+            }
+        row_segment(curwp->w_bufp, slp, soff, scol, width, &send, &sendcol);
+        row_next(curwp->w_bufp, slp, soff, scol, send, sendcol, width,
+                 &nlp, &next_off, &next_col);
+        slp = nlp;
+        soff = next_off;
+        scol = next_col;
         }
+    (void) found;
 
-    curcol = 0;
-    i = 0;
-    while (i < curwp->w_doto)
-        {
-        step = u8_dec(&lp->l_text[i], llength(lp) - i, &cp);
-        if (step <= 0)
-            step = 1;
-        curcol = u8_coladv(cp, curcol);
-        i += step;
-        }
+    if (curwp->w_dotp == curwp->w_bufp->b_linep)
+        curcol = 0;
+    else
+        curcol = line_col_to(curwp->w_dotp, curwp->w_doto);
+    curscol = curcol - tstartcol;
+    if (curscol < 0)
+        curscol = 0;
+    left_column = 0;
 
-    gutter = line_number_gutter(curbp);
-    tw = term.t_ncol - gutter;
-    margin = 1;
-    if (tw < 1)
-        tw = 1;
-    if (margin >= tw)
-        margin = tw / 4;
-    if (margin < 1)
-        margin = 1;
-    oldleft = left_column;
-    if (curcol < left_column)
-        left_column = curcol - margin;
-    else if (curcol - left_column >= tw)
-        left_column = curcol - tw + margin + 1;
-    if (left_column < 0)
-        left_column = 0;
-    if (left_column != oldleft)
-        curwp->w_flag |= WFEDIT;
+    gutter = line_number_gutter(curwp->w_bufp);
+    i = gutter + curscol;
+    if (term.t_ncol <= 0)
+        i = 0;
+    else if (i >= term.t_ncol)
+        i = term.t_ncol - 1;
+    hwcol = i;
 
-    /* Special hacking if the screen is garbage. Clear the hardware screen,
-     * and update your copy to agree with it. Set all the virtual screen
-     * change bits, to force a full update.
-     */
+    /* Special hacking if the screen is garbage. */
     if (sgarbf != FALSE)
         {
         for (i = 0; i < term.t_nrow; ++i)
@@ -843,80 +1586,79 @@ update()
         mpresf = FALSE;                 /* the message area. */
         }
 
-    /* Second pass: paint the rows and the mode line. */
+    /* Second pass: paint all visible rows of every dirty window. */
     wp = wheadp;
     while (wp != NULL)
         {
         if (wp->w_flag != 0)
             {
-            if (wp->w_toprow < 0 || wp->w_toprow + wp->w_ntrows >= term.t_nrow) {
-                    wp->w_flag = 0;
-                    wp->w_force = 0;
-                    wp = wp->w_wndp;
+            if (wp->w_toprow < 0
+            ||  wp->w_toprow + wp->w_ntrows >= term.t_nrow)
+                {
+                wp->w_flag = 0;
+                wp->w_force = 0;
+                wp = wp->w_wndp;
+                continue;
+                }
+            width = text_width(wp);
+            gutter = line_number_gutter(wp->w_bufp);
+            empty = (buffer_line_count(wp->w_bufp) == 0);
+            topnum = line_number_of(wp->w_bufp, wp->w_linep);
+            lineno = topnum;
+            slp = wp->w_linep;
+            soff = wp->w_topo;
+            scol = (slp == wp->w_bufp->b_linep || slp == NULL)
+                    ? 0 : line_col_to(slp, soff);
+            row = wp->w_toprow;
+            for (j = 0; j < wp->w_ntrows; ++j, ++row)
+                {
+                if (slp == NULL)
+                    {
+                    paint_blank_row(row, gutter);
                     continue;
                     }
-            gutter = line_number_gutter(wp->w_bufp);
-            topnum = line_number_of(wp->w_bufp, wp->w_linep);
-            empty = (buffer_line_count(wp->w_bufp) == 0);
-
-            if ((wp->w_flag & ~WFMODE) == WFEDIT)
-                {
-                row = wp->w_toprow;
-                lp = wp->w_linep;
-                while (lp != wp->w_dotp)
+                if (slp == wp->w_bufp->b_linep)
                     {
-                    ++row;
-                    lp = lforw(lp);
+                    num = (empty && j == 0) ? 1 : 0;
+                    paint_segment_row(row, NULL, 0, 0, 0, num, gutter);
+                    slp = NULL;
+                    soff = 0;
+                    scol = 0;
+                    continue;
                     }
-                if (wp->w_dotp == wp->w_bufp->b_linep)
-                    num = (empty && row == wp->w_toprow) ? 1 : 0;
-                else
-                    num = topnum + (row - wp->w_toprow);
-                paint_row(row,
-                          wp->w_dotp == wp->w_bufp->b_linep
-                              ? NULL : wp->w_dotp,
-                          num, gutter,
-                          (wp == curwp && row == currow) ? left_column : 0);
-                }
-            else if ((wp->w_flag & (WFEDIT | WFHARD)) != 0)
-                {
-                lp = wp->w_linep;
-                row = wp->w_toprow;
-                lineno = topnum;
-                while (row < wp->w_toprow + wp->w_ntrows)
-                    {
-                    if (lp == wp->w_bufp->b_linep)
-                        num = (empty && row == wp->w_toprow) ? 1 : 0;
-                    else
-                        num = lineno;
-                    paint_row(row,
-                              lp == wp->w_bufp->b_linep ? NULL : lp,
-                              num, gutter,
-                              (wp == curwp && row == currow) ? left_column : 0);
-                    if (lp != wp->w_bufp->b_linep)
-                        {
-                        lp = lforw(lp);
+                row_segment(wp->w_bufp, slp, soff, scol, width,
+                            &send, &sendcol);
+                rowcols = sendcol - scol;
+                wasempty = (soff >= llength(slp));
+                num = (soff == 0) ? lineno : 0;
+                paint_segment_row(row, slp, soff, send, scol, num, gutter);
+                if (wasempty) {
+                        slp = lforw(slp);
+                        soff = 0;
+                        scol = 0;
                         ++lineno;
-                        }
-                    ++row;
-                    }
+                } else if (send < llength(slp)) {
+                        soff = send;
+                        scol = sendcol;
+                } else if (rowcols >= width) {
+                        soff = llength(slp);
+                        scol = sendcol;
+                } else {
+                        slp = lforw(slp);
+                        soff = 0;
+                        scol = 0;
+                        ++lineno;
                 }
-
+                }
             if ((wp->w_flag & (WFMODE | WFTITLE)) != 0)
-                {
                 filebar(wp);
-                modeline(wp);
-                }
             wp->w_flag = 0;
             wp->w_force = 0;
             }
         wp = wp->w_wndp;
         }
 
-    /* Make sure that the physical and virtual displays agree. Unlike before,
-     * the "updateline" code is only called with a line that has been updated
-     * for sure.
-     */
+    /* Make sure that the physical and virtual displays agree. */
     for (i = 0; i < term.t_nrow; ++i)
         {
         vp1 = vscreen[i];
@@ -928,14 +1670,14 @@ update()
             if (i == 0 || i == term.t_nrow - 1)
                 {
                 /*
-                 * The top row is the file bar and the bottom row is the
-                 * message line; both share the virtual screen so that a
-                 * wide character is never cut in half.  Exactly the used
-                 * columns are written, so a short prompt leaves no trail
-                 * of blanks.
+                 * Top row is the file bar, bottom row the message line.
+                 * Write whole UTF-8 characters and skip the second cell of
+                 * wide ones.
                  */
                 int k;
                 int tx;
+                int nb;
+                char buf[8];
 
                 tx = 0;
                 for (k = 0; k < term.t_ncol; ++k)
@@ -945,9 +1687,16 @@ update()
                 ttcol = 0;
                 for (k = 0; k < tx; ++k)
                     {
-                    (*term.t_putchar)((unsigned char) vp1->v_text[k]);
+                    if (vp1->v_text[k] == VWIDE)
+                        {
+                        vp2->v_text[k] = vp1->v_text[k];
+                        continue;
+                        }
+                    nb = u8_enc(vp1->v_text[k], buf);
+                    for (j = 0; j < nb; ++j)
+                        (*term.t_putchar)((unsigned char) buf[j]);
                     vp2->v_text[k] = vp1->v_text[k];
-                    ++ttcol;
+                    ttcol += u8_width(vp1->v_text[k]);
                     }
                 while (k < term.t_ncol)
                     {
@@ -961,15 +1710,7 @@ update()
         }
 
     /* Finally, update the hardware cursor and flush out buffers. */
-    gutter = line_number_gutter(curwp->w_bufp);
-    i = gutter + curcol - left_column;
-    if (i < gutter)
-        i = gutter;
-    if (term.t_ncol <= 0)
-        i = 0;
-    else if (i >= term.t_ncol)
-        i = term.t_ncol - 1;
-    movecursor(currow, i);
+    movecursor(currow, hwcol);
     (*term.t_flush)();
 
 }
@@ -1253,13 +1994,8 @@ mlreply(prompt, buf, nbuf)
         c = (unsigned char) ch[0];
 
         /*
-         * A whole Control-C or Control-Z is not a key any binding wants, so
-         * it is dropped here instead of being echoed into a prompt.  This
-         * is what keeps Control-C from ever reaching a sub-shell.
-         *
-         * With a ^X prefix the other self-inserting control keys are
-         * dropped too, so "C-X C-C" followed by a stray Control-C or
-         * Control-Z still reaches the quit command.
+         * Drop Control-C and Control-Z while reading a prompt instead of
+         * echoing them or letting them interrupt the prompt.
          */
         if (nb == 1 && (c == 0x03 || c == 0x1A))
             continue;

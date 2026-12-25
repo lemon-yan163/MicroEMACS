@@ -24,10 +24,10 @@ static FILE *w32fopen(fn, mode)
 char    *fn;
 char    *mode;
 {
-        WCHAR   wfn[1024];
+        WCHAR   wfn[NFILEN+1];
         WCHAR   wmode[8];
 
-        if (MultiByteToWideChar(CP_UTF8, 0, fn, -1, wfn, 1024) <= 0)
+        if (MultiByteToWideChar(CP_UTF8, 0, fn, -1, wfn, NFILEN+1) <= 0)
                 return (NULL);
         if (MultiByteToWideChar(CP_UTF8, 0, mode, -1, wmode, 8) <= 0)
                 return (NULL);

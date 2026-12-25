@@ -74,6 +74,7 @@ extern  int     forwpage();             /* Move forward by pages        */
 extern  int     backpage();             /* Move backward by pages       */
 extern  int     gotobob();              /* Move to start of buffer      */
 extern  int     gotoeob();              /* Move to end of buffer        */
+extern  int     gotoline();             /* Jump to a line number        */
 extern  int     setfillcol();           /* Set fill column.             */
 extern  int     setmark();              /* Set mark                     */
 extern  int     swapmark();             /* Swap "." and mark            */
@@ -132,7 +133,7 @@ KEYTAB  keytab[] = {
         CTRL|'@',               &setmark,
         CTRL|'A',               &gotobol,
         CTRL|'B',               &backchar,
-        CTRL|'C',               &spawncli,      /* Run CLI in subjob.   */
+        CTRL|'C',               &gotoline,      /* Goto line number.    */
         CTRL|'D',               &forwdel,
         CTRL|'E',               &gotoeol,
         CTRL|'F',               &forwchar,
@@ -153,7 +154,6 @@ KEYTAB  keytab[] = {
         CTRL|'V',               &forwpage,
         CTRL|'W',               &killregion,
         CTRL|'Y',               &yank,
-        CTRL|'Z',               &quickexit,     /* quick save and exit  */
         CTLX|CTRL|'B',          &listbuffers,
         CTLX|CTRL|'C',          &quit,          /* Hard quit.           */
         CTLX|CTRL|'F',          &filename,
@@ -393,6 +393,7 @@ char    bname[];
         wp->w_bufp  = bp;
         bp->b_nwnd  = 1;                        /* Displayed.           */
         wp->w_linep = bp->b_linep;
+        wp->w_topo  = 0;
         wp->w_dotp  = bp->b_linep;
         wp->w_doto  = 0;
         wp->w_markp = NULL;
@@ -560,11 +561,10 @@ getkey()
                 c = CTRL | (c+'@');
 
         /*
-         * Undefined keys are ignored instead of starting something new:
-         * never leave the editor for a sub-shell from a stray Control-C,
-         * and never suspend it from a stray Control-Z.
+         * Ignore Control-Z so it can never suspend the editor.  Control-C
+         * is handled by the key table as the goto-line command.
          */
-        if (c == (CTRL|'C') || c == (CTRL|'Z'))
+        if (c == (CTRL|'Z'))
                 return (FALSE);
         return (c);
 }

@@ -34,6 +34,7 @@ usebuffer(f, n)
         curbp = bp;                             /* Switch.              */
         curwp->w_bufp  = bp;
         curwp->w_linep = bp->b_linep;           /* For macros, ignored. */
+        curwp->w_topo  = 0;
         curwp->w_flag |= WFMODE|WFTITLE|WFFORCE|WFHARD; /* Quite nasty.         */
         if (bp->b_nwnd++ == 0) {                /* First use.           */
                 curwp->w_dotp  = bp->b_dotp;
@@ -133,6 +134,7 @@ listbuffers(f, n)
         while (wp != NULL) {
                 if (wp->w_bufp == blistp) {
                         wp->w_linep = lforw(blistp->b_linep);
+                        wp->w_topo  = 0;
                         wp->w_dotp  = lforw(blistp->b_linep);
                         wp->w_doto  = 0;
                         wp->w_markp = NULL;
@@ -162,8 +164,12 @@ makelist()
         register int    nbytes;
         register int    s;
         register int    type;
+        int             dcol;
+        int             cp;
+        int             step;
+        register char   *pp;
         char            b[10+1];
-        char            line[128];
+        char            line[NBUFN + NFILEN + 32];
 
         blistp->b_flag &= ~BFCHG;               /* Don't complain!      */
         if ((s=bclear(blistp, TRUE)) != TRUE)   /* Blow old text away   */
@@ -196,14 +202,31 @@ makelist()
                         *cp1++ = c;
                 *cp1++ = ' ';                   /* Gap.                 */
                 cp2 = &bp->b_bname[0];          /* Buffer name          */
-                while ((c = *cp2++) != 0)
+                while ((c = *cp2++) != 0
+                &&     cp1 < &line[sizeof(line)-1])
                         *cp1++ = c;
                 cp2 = &bp->b_fname[0];          /* File name            */
                 if (*cp2 != 0) {
-                        while (cp1 < &line[1+1+10+1+NBUFN+1])
+                        /* Pad to the File column by screen width, not bytes. */
+                        dcol = 0;
+                        pp = &line[0];
+                        while (pp < cp1) {
+                                step = u8_dec(pp, (int) (cp1 - pp), &cp);
+                                if (step <= 0)
+                                        step = 1;
+                                dcol = u8_coladv(cp, dcol);
+                                pp += step;
+                        }
+                        if (cp1 < &line[sizeof(line)-1]) {
                                 *cp1++ = ' ';
+                                ++dcol;
+                        }
+                        while (dcol < 32 && cp1 < &line[sizeof(line)-1]) {
+                                *cp1++ = ' ';
+                                ++dcol;
+                        }
                         while ((c = *cp2++) != 0) {
-                                if (cp1 < &line[128-1])
+                                if (cp1 < &line[sizeof(line)-1])
                                         *cp1++ = c;
                         }
                 }

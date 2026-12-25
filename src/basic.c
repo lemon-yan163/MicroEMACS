@@ -108,6 +108,67 @@ gotoeob(f, n)
 }
 
 /*
+ * Jump to a line read from the prompt. Bound to "C-C".
+ */
+gotoline(f, n)
+{
+        char            buf[32];
+        register char   *p;
+        register LINE   *lp;
+        int             target;
+        int             ln;
+        int             s;
+
+        if ((s=mlreply("Goto line: ", buf, sizeof(buf))) != TRUE)
+                return (s);
+
+        p = buf;
+        while (*p == ' ' || *p == '\t')
+                ++p;
+        if (*p < '0' || *p > '9') {
+                mlwrite("Invalid line number");
+                return (FALSE);
+        }
+        target = 0;
+        while (*p >= '0' && *p <= '9') {
+                if (target > 100000000) {
+                        mlwrite("Line out of range");
+                        return (FALSE);
+                }
+                target = target * 10 + (*p - '0');
+                ++p;
+        }
+        while (*p == ' ' || *p == '\t')
+                ++p;
+        if (*p != 0 || target < 1) {
+                mlwrite("Invalid line number");
+                return (FALSE);
+        }
+
+        lp = lforw(curbp->b_linep);
+        ln = 1;
+        while (ln < target && lp != curbp->b_linep) {
+                lp = lforw(lp);
+                ++ln;
+        }
+        if (lp == curbp->b_linep) {
+                /* An empty buffer still has its first (empty) line. */
+                if (target == 1) {
+                        curwp->w_dotp = lp;
+                        curwp->w_doto = 0;
+                        curwp->w_flag |= WFMOVE;
+                        return (TRUE);
+                }
+                mlwrite("Line %d out of range", target);
+                return (FALSE);
+        }
+        curwp->w_dotp = lp;
+        curwp->w_doto = 0;
+        curwp->w_flag |= WFMOVE;
+        return (TRUE);
+}
+
+/*
  * Move forward by full lines. If the number of lines to move is less than
  * zero, call the backward line function to actually do it. The last command
  * controls how the goal column is set. Bound to "C-N". No errors are
@@ -193,8 +254,6 @@ register LINE   *dlp;
 forwpage(f, n)
 register int    n;
 {
-        register LINE   *lp;
-
         if (f == FALSE) {
                 n = curwp->w_ntrows / 3 * 2;    /* Default scroll.      */
                 if (n <= 0)                     /* Forget the overlap   */
@@ -203,29 +262,19 @@ register int    n;
                 return (backpage(f, -n));
 #if     CVMVAS
         else                                    /* Convert from pages   */
-                n *= curwp->w_ntrows;           /* to lines.            */
+                n *= curwp->w_ntrows;           /* to screen rows.      */
 #endif
-        lp = curwp->w_linep;
-        while (n-- && lp!=curbp->b_linep)
-                lp = lforw(lp);
-        curwp->w_linep = lp;
-        curwp->w_dotp  = lp;
-        curwp->w_doto  = 0;
-        curwp->w_flag |= WFHARD;
-        return (TRUE);
+        return (page_window(curwp, n));
 }
 
 /*
  * This command is like "forwpage", but it goes backwards. The "2", like
  * above, is the overlap between the two windows. The value is from the ITS
- * EMACS manual. Bound to "M-V". We do a hard update for exactly the same
- * reason.
+ * EMACS manual. Bound to "M-V".
  */
 backpage(f, n)
 register int    n;
 {
-        register LINE   *lp;
-
         if (f == FALSE) {
                 n = curwp->w_ntrows / 3 * 2;    /* Default scroll.      */
                 if (n <= 0)                     /* Don't blow up if the */
@@ -234,16 +283,9 @@ register int    n;
                 return (forwpage(f, -n));
 #if     CVMVAS
         else                                    /* Convert from pages   */
-                n *= curwp->w_ntrows;           /* to lines.            */
+                n *= curwp->w_ntrows;           /* to screen rows.      */
 #endif
-        lp = curwp->w_linep;
-        while (n-- && lback(lp)!=curbp->b_linep)
-                lp = lback(lp);
-        curwp->w_linep = lp;
-        curwp->w_dotp  = lp;
-        curwp->w_doto  = 0;
-        curwp->w_flag |= WFHARD;
-        return (TRUE);
+        return (page_window(curwp, -n));
 }
 
 /*

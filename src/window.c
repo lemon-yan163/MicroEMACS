@@ -118,6 +118,7 @@ mvupwind(f, n)
         }
 
     curwp->w_linep = lp;
+    curwp->w_topo = 0;
     curwp->w_flag |= WFHARD;            /* Mode line is OK. */
 
     for (i = 0; i < curwp->w_ntrows; ++i)
@@ -184,6 +185,7 @@ onlywind(f, n)
         curwp->w_toprow = 1;                    /* Below the file bar.  */
         curwp->w_ntrows = term.t_nrow-2;        /* Bar and message line.*/
         curwp->w_linep  = lp;
+        curwp->w_topo   = 0;
         curwp->w_flag  |= WFMODE|WFTITLE|WFHARD;
         return (TRUE);
 }
@@ -219,6 +221,7 @@ splitwind(f, n)
         wp->w_marko = curwp->w_marko;
         wp->w_flag  = 0;
         wp->w_force = 0;
+        wp->w_topo  = 0;
         ntru = curwp->w_ntrows / 2;             /* Upper size           */
         ntrl = curwp->w_ntrows - ntru;          /* Lower size           */
         lp = curwp->w_linep;
@@ -254,10 +257,13 @@ splitwind(f, n)
                         lp = lforw(lp);
         }
         curwp->w_linep = lp;                    /* Adjust the top lines */
+        curwp->w_topo = 0;
         wp->w_linep = lp;                       /* if necessary.        */
+        wp->w_topo = 0;
         while (lback(lp) != curbp->b_linep)
                 lp = lback(lp);
         wp->w_linep = lp;                       /* Both from the top.   */
+        wp->w_topo = 0;
         curwp->w_flag |= WFMODE|WFTITLE|WFHARD;
         wp->w_flag |= WFMODE|WFTITLE|WFHARD;
         return (TRUE);
@@ -295,12 +301,14 @@ enlargewind(f, n)
                 for (i=0; i<n && lp!=adjwp->w_bufp->b_linep; ++i)
                         lp = lforw(lp);
                 adjwp->w_linep  = lp;
+                adjwp->w_topo   = 0;
                 adjwp->w_toprow += n;
         } else {                                /* Shrink above.        */
                 lp = curwp->w_linep;
                 for (i=0; i<n && lback(lp)!=curbp->b_linep; ++i)
                         lp = lback(lp);
                 curwp->w_linep  = lp;
+                curwp->w_topo   = 0;
                 curwp->w_toprow -= n;
         }
         curwp->w_ntrows += n;
@@ -341,12 +349,14 @@ shrinkwind(f, n)
                 for (i=0; i<n && lback(lp)!=adjwp->w_bufp->b_linep; ++i)
                         lp = lback(lp);
                 adjwp->w_linep  = lp;
+                adjwp->w_topo   = 0;
                 adjwp->w_toprow -= n;
         } else {                                /* Grow above.          */
                 lp = curwp->w_linep;
                 for (i=0; i<n && lp!=curbp->b_linep; ++i)
                         lp = lforw(lp);
                 curwp->w_linep  = lp;
+                curwp->w_topo   = 0;
                 curwp->w_toprow += n;
         }
         curwp->w_ntrows -= n;

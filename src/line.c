@@ -116,8 +116,10 @@ register LINE   *lp;
 
         wp = wheadp;
         while (wp != NULL) {
-                if (wp->w_linep == lp)
+                if (wp->w_linep == lp) {
                         wp->w_linep = lp->l_fp;
+                        wp->w_topo = 0;
+                }
                 if (wp->w_dotp  == lp) {
                         wp->w_dotp  = lp->l_fp;
                         wp->w_doto  = 0;
@@ -211,6 +213,19 @@ linsert(n, c)
                         lp2->l_text[i] = c;
                 curwp->w_dotp = lp2;
                 curwp->w_doto = n;
+                /*
+                 * Windows that were showing the empty end-of-buffer row
+                 * should follow the new last line.
+                 */
+                wp = wheadp;
+                while (wp != NULL) {
+                        if (wp->w_bufp == curbp
+                        &&  wp->w_linep == curbp->b_linep) {
+                                wp->w_linep = lp2;
+                                wp->w_topo = 0;
+                        }
+                        wp = wp->w_wndp;
+                }
                 if (curbp->b_nlines >= 0)
                         ++curbp->b_nlines;
                 return (TRUE);
@@ -243,8 +258,11 @@ linsert(n, c)
                 lp2->l_text[doto+i] = c;
         wp = wheadp;                            /* Update windows       */
         while (wp != NULL) {
-                if (wp->w_linep == lp1)
+                if (wp->w_linep == lp1) {
                         wp->w_linep = lp2;
+                        if (doto < wp->w_topo)
+                                wp->w_topo += n;
+                }
                 if (wp->w_dotp == lp1) {
                         wp->w_dotp = lp2;
                         if (wp==curwp || wp->w_doto>doto)
@@ -296,8 +314,13 @@ lnewline()
         lp2->l_fp = lp1;
         wp = wheadp;                            /* Windows              */
         while (wp != NULL) {
-                if (wp->w_linep == lp1)
-                        wp->w_linep = lp2;
+                if (wp->w_linep == lp1) {
+                        if (wp->w_topo >= doto) {
+                                wp->w_linep = lp1;
+                                wp->w_topo -= doto;
+                        } else
+                                wp->w_linep = lp2;
+                }
                 if (wp->w_dotp == lp1) {
                         if (wp->w_doto < doto)
                                 wp->w_dotp = lp2;
@@ -374,6 +397,12 @@ ldelete(n, kflag)
                                 if (wp->w_marko < doto)
                                         wp->w_marko = doto;
                         }
+                        if (wp->w_linep==dotp && wp->w_topo>doto) {
+                                if (wp->w_topo >= doto + chunk)
+                                        wp->w_topo -= chunk;
+                                else
+                                        wp->w_topo = doto;
+                        }
                         wp = wp->w_wndp;
                 }
                 n -= chunk;
@@ -416,8 +445,10 @@ ldelnewline()
                         *cp1++ = *cp2++;
                 wp = wheadp;
                 while (wp != NULL) {
-                        if (wp->w_linep == lp2)
+                        if (wp->w_linep == lp2) {
                                 wp->w_linep = lp1;
+                                wp->w_topo += lp1->l_used;
+                        }
                         if (wp->w_dotp == lp2) {
                                 wp->w_dotp  = lp1;
                                 wp->w_doto += lp1->l_used;
@@ -451,8 +482,11 @@ ldelnewline()
         lp3->l_bp = lp1->l_bp;
         wp = wheadp;
         while (wp != NULL) {
-                if (wp->w_linep==lp1 || wp->w_linep==lp2)
+                if (wp->w_linep==lp1 || wp->w_linep==lp2) {
+                        if (wp->w_linep==lp2)
+                                wp->w_topo += lp1->l_used;
                         wp->w_linep = lp3;
+                }
                 if (wp->w_dotp == lp1)
                         wp->w_dotp  = lp3;
                 else if (wp->w_dotp == lp2) {
