@@ -100,26 +100,44 @@ with `n` greater than 1 changes the tab width):
 
 - C and the brace based languages (`.c`, `.h`, `.cc`, `.cpp`, `.java`,
   `.js`, `.jsx`, `.ts`, `.tsx`, `.go`, `.rs`, `.cs`, `.kt`, `.swift`,
-  `.php`, `.css`, `.json`, ...) use the uEmacs C rules: `Enter` and `C-J`
-  copy the indentation of the current line; a line ending in `{`, or a
-  type/control header ending in `)`, indents one more level; a closing
-  `}` is aligned with the line that opened it; a `{` typed on an
-  auto-indented line moves back to the header's column; and a `#` typed
-  after indentation moves to column zero.
+  `.php`, `.css`, `.json`, `.r`, `.pl`, `.zig`, ...) use the uEmacs C
+  rules: `Enter` and `C-J` copy the indentation of the current line; a
+  line ending in `{`, an unclosed `(`/`[`, a continuation operator, or a
+  type/control header ending in `)` indents one more level; a closing
+  `}`, `)` or `]` is aligned with the line that opened it; a `{` typed on
+  an auto-indented line moves back to the header's column; `else`, `case`
+  and similar branches align with their block; and a `#` typed after
+  indentation moves to column zero.
 - Python (`.py`, `.pyw`, `.pyi`, ...) copies the current indentation and
-  adds one level after a line ending in `:`.  Typing the colon of an
-  `else`, `elif`, `except`, `finally` or `case` line moves that line one
-  level back to the left.
-- HTML and XML (`.html`, `.htm`, `.xml`, `.svg`, ...) indent inside an
-  unclosed element, do not indent after void or self-closing elements,
-  and align a `</...>` closing tag with its opening element.
+  adds one level after a line ending in `:` or inside open brackets or a
+  backslash continuation.  Closing brackets align with the line that
+  opened them, and typing the colon of an `else`, `elif`, `except`,
+  `finally` or `case` line moves that line one level back.
+- HTML and XML (`.html`, `.htm`, `.xml`, `.svg`, `.vue`, `.svelte`, ...)
+  indent inside an unclosed element, do not indent after void or
+  self-closing elements, and align a `</...>` closing tag with its opening
+  element.
 - Shell scripts (`.sh`, `.bash`, `.zsh`, `.bashrc`, ...) indent after
   `then`, `do`, `else`, `{`, `(` and `case` patterns, return to the
   pattern level after `;;`, and align `fi`, `done`, `esac` and `}` with
   the matching block.
+- Ruby (`.rb`, `.rake`, `Rakefile`, ...) and Lua (`.lua`) indent keyword
+  blocks and move `end`/`until`/`else`-like lines back to their block
+  level.
+- YAML (`.yaml`, `.yml`) indents after keys ending in ``:`` and open flow
+  collections.
 
-The mode is recognised from the file name alone.  Other files keep the plain
-newline behaviour; `C-J` still copies indentation there.
+Indentation is driven by the lexer/parser in `src/syntax.c`, which understands
+line and block comments, quoted strings, Python triple-quoted strings, Lua
+long comments and HTML comments, and matches brackets across lines.  Keywords
+or brackets inside comments and strings do not trigger indentation, and
+closing a multi-line bracket returns to the correct level.
+
+Pasting uses bracketed paste when the terminal supports it, so pasted code
+is inserted with its original indentation instead of triggering automatic
+indentation on every newline.  The mode is recognised from the file name
+alone.  Other files keep the plain newline behaviour; `C-J` still copies
+indentation there.
 
 ## Top bar
 

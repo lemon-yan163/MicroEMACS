@@ -493,38 +493,31 @@ int     end;
  * is pressed, so typing an ordinary word that merely begins with those
  * letters never moves the line prematurely.
  */
-static int c_dedent_line(lp, text, end)
+static int c_dedent_target(lp, text, end)
 register LINE   *lp;
 char    *text;
 int     end;
 {
-        register LINE   *prev;
         SYN_TOKEN       toks[SYN_MAX_TOK];
         int             ntok;
-        int             col;
-        int             prevcol;
-        int             hit;
+        int             target;
 
         line_tokens(lp, end, toks, &ntok);
         if (ntok < 1 || toks[0].kind != SYN_WORD)
-                return (FALSE);
-        hit = (syntax_token_is_word(&toks[0], text, "else")
-            || syntax_token_is_word(&toks[0], text, "catch")
-            || syntax_token_is_word(&toks[0], text, "finally")
-            || syntax_token_is_word(&toks[0], text, "case")
-            || syntax_token_is_word(&toks[0], text, "default"));
-        if (!hit)
-                return (FALSE);
-        col = line_white_col(lp);
-        if (col < indwidth())
-                return (FALSE);
-        prev = lback(lp);
-        while (prev != curbp->b_linep && line_indent(prev) < 0)
-                prev = lback(prev);
-        if (prev == curbp->b_linep)
-                return (FALSE);
-        prevcol = line_indent(prev);
-        return (prevcol >= col);
+                return (-1);
+        if (syntax_token_is_word(&toks[0], text, "else"))
+                target = syntax_c_branch_indent(curbp, lp, "else");
+        else if (syntax_token_is_word(&toks[0], text, "catch"))
+                target = syntax_c_branch_indent(curbp, lp, "catch");
+        else if (syntax_token_is_word(&toks[0], text, "finally"))
+                target = syntax_c_branch_indent(curbp, lp, "finally");
+        else if (syntax_token_is_word(&toks[0], text, "case"))
+                target = syntax_c_branch_indent(curbp, lp, "case");
+        else if (syntax_token_is_word(&toks[0], text, "default"))
+                target = syntax_c_branch_indent(curbp, lp, "default");
+        else
+                return (-1);
+        return (target);
 }
 
 /*
@@ -558,10 +551,9 @@ static int cinsert()
         cptr = &curwp->w_dotp->l_text[0];
         end  = curwp->w_doto;
 
-        if (c_dedent_line(curwp->w_dotp, cptr, end)) {
-                col = line_white_col(curwp->w_dotp);
-                if (col >= indwidth())
-                        reindent(col - indwidth());
+        i = c_dedent_target(curwp->w_dotp, cptr, end);
+        if (i >= 0 && i != line_white_col(curwp->w_dotp)) {
+                reindent(i);
                 cptr = &curwp->w_dotp->l_text[0];
                 end  = curwp->w_doto;
         }

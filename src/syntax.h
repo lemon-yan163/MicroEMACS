@@ -37,6 +37,7 @@ extern  int     syntax_line_tokens();
 extern  int     syntax_find_open();
 extern  int     syntax_indent_after();
 extern  int     syntax_python_branch_indent();
+extern  int     syntax_c_branch_indent();
 extern  int     syntax_token_is_punct();
 extern  int     syntax_token_is_word();
 

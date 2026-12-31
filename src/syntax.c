@@ -935,3 +935,145 @@ char    *keyword;
         free((char *) stack);
         return (wanted);
 }
+
+/*
+ * Find the indentation for a C-like continuation keyword (else, catch,
+ * finally, case, default).  The scan walks backwards over the real token
+ * stream, tracking curly brace depth, so comments, strings and nested
+ * braces do not confuse the match.
+ */
+int syntax_c_branch_indent(bp, cur, keyword)
+BUFFER  *bp;
+LINE    *cur;
+char    *keyword;
+{
+        SYN_STATE       *states;
+        SYN_TOKEN       *toks;
+        SYN_STATE       st;
+        SYN_STATE       ls;
+        register LINE   *lp;
+        int             nlines;
+        int             cap;
+        int             i;
+        int             k;
+        int             len;
+        int             max;
+        int             n;
+        int             depth;
+        int             target_depth;
+        int             result;
+        int             wi;
+        int             nwi;
+        char            *text;
+
+        if (strcmp(keyword, "case") == 0 || strcmp(keyword, "default") == 0)
+                target_depth = -1;
+        else
+                target_depth = 0;
+
+        cap = 64;
+        states = (SYN_STATE *) malloc(cap * sizeof(SYN_STATE));
+        max = 256;
+        toks = (SYN_TOKEN *) malloc(max * sizeof(SYN_TOKEN));
+        if (states == NULL || toks == NULL) {
+                if (states != NULL)
+                        free((char *) states);
+                if (toks != NULL)
+                        free((char *) toks);
+                return (-1);
+        }
+        syntax_state_init(&st);
+        nlines = 0;
+        for (lp = lforw(bp->b_linep);
+             lp != bp->b_linep && lp != cur;
+             lp = lforw(lp)) {
+                if (nlines >= cap) {
+                        cap *= 2;
+                        states = (SYN_STATE *) realloc((char *) states,
+                                                cap * sizeof(SYN_STATE));
+                        if (states == NULL) {
+                                free((char *) toks);
+                                return (-1);
+                        }
+                }
+                states[nlines++] = st;
+                syntax_lex_line(IM_C, &lp->l_text[0], llength(lp), &st,
+                                toks, max, &n);
+        }
+
+        depth = 0;
+        result = -1;
+        lp = lback(cur);
+        for (i = nlines - 1; i >= 0; --i, lp = lback(lp)) {
+                len = llength(lp);
+                if (len + 2 > max) {
+                        max = len + 2;
+                        toks = (SYN_TOKEN *) realloc((char *) toks,
+                                                max * sizeof(SYN_TOKEN));
+                        if (toks == NULL) {
+                                free((char *) states);
+                                return (-1);
+                        }
+                }
+                ls = states[i];
+                text = &lp->l_text[0];
+                syntax_lex_line(IM_C, text, len, &ls, toks, max, &n);
+
+                /* Update curly depth walking through this line backwards. */
+                for (k = n - 1; k >= 0; --k) {
+                        if (toks[k].kind != SYN_PUNCT)
+                                continue;
+                        if (text[toks[k].start] == '}')
+                                ++depth;
+                        else if (text[toks[k].start] == '{')
+                                --depth;
+                }
+                if (depth < target_depth)
+                        break;
+                if (depth != target_depth || n == 0)
+                        continue;
+
+                wi = -1;
+                for (k = 0; k < n; ++k)
+                        if (toks[k].kind == SYN_WORD) {
+                                wi = k;
+                                break;
+                        }
+                if (wi < 0)
+                        continue;
+
+                if (strcmp(keyword, "case") == 0
+                ||  strcmp(keyword, "default") == 0) {
+                        if (syntax_token_is_word(&toks[wi], text, "switch")) {
+                                result = syn_indent_of_line(lp) + TABW;
+                                break;
+                        }
+                } else if (strcmp(keyword, "else") == 0) {
+                        if (syntax_token_is_word(&toks[wi], text, "if")) {
+                                result = syn_indent_of_line(lp);
+                                break;
+                        }
+                        if (syntax_token_is_word(&toks[wi], text, "else")) {
+                                nwi = wi + 1;
+                                while (nwi < n && toks[nwi].kind != SYN_WORD)
+                                        ++nwi;
+                                if (nwi < n
+                                &&  syntax_token_is_word(&toks[nwi],
+                                                         text, "if")) {
+                                        result = syn_indent_of_line(lp);
+                                        break;
+                                }
+                        }
+                } else {
+                        if (syntax_token_is_word(&toks[wi], text, "try")
+                        ||  syntax_token_is_word(&toks[wi], text, "catch")
+                        ||  syntax_token_is_word(&toks[wi], text, "finally")) {
+                                result = syn_indent_of_line(lp);
+                                break;
+                        }
+                }
+        }
+        free((char *) states);
+        free((char *) toks);
+        return (result);
+}
