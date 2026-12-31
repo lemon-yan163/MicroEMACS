@@ -126,7 +126,7 @@ ttopen() {
    * prompt comes back exactly where it was, instead of being buried under
    * the editor's last screen image.
    */
-  fputs("\033[?1049h\033[2J\033[H", stdout);
+  fputs("\033[?1049h\033[2J\033[H\033[?2004h", stdout);
   fflush(stdout);
 
   if (ioctl(0, TIOCGWINSZ, &w) >= 0) {
@@ -154,7 +154,7 @@ ttflush() {
  */
 ttclose() {
   signal(SIGWINCH, SIG_DFL);
-  fputs("\033[?1049l", stdout);   /* Back to the normal screen.    */
+  fputs("\033[?2004l\033[?1049l", stdout); /* Normal screen, no paste. */
   ttflush ();
   if (tcsetattr(0, TCSADRAIN, &ostate) < 0) {
       puts ("Can't restore terminal flags");
@@ -187,6 +187,27 @@ static int ansi_size_changed() {
   if (w.ws_row <= 0 || w.ws_col <= 0)
     return FALSE;
   return (w.ws_row != term.t_nrow || w.ws_col != term.t_ncol);
+}
+
+/*
+ * Read one byte, waiting at most "ms" milliseconds.  Used to recognise a
+ * bracketed paste marker without making a lone ESC wait forever in a prompt.
+ */
+static int ansi_read_timeout(int ms, unsigned char *outp) {
+  fd_set  fds;
+  struct timeval tv;
+  unsigned char ch;
+
+  FD_ZERO(&fds);
+  FD_SET(STDIN_FILENO, &fds);
+  tv.tv_sec = ms / 1000;
+  tv.tv_usec = (ms % 1000) * 1000;
+  if (select(STDIN_FILENO+1, &fds, NULL, NULL, &tv) != 1)
+    return FALSE;
+  if (read(STDIN_FILENO, (char *)&ch, 1) != 1)
+    return FALSE;
+  *outp = ch;
+  return TRUE;
 }
 
 ttgetc() {
@@ -240,9 +261,17 @@ ttgetc() {
   }
 
   if (c == '\x1b') {
-    if (ml_prompt)
-      return '\x1b';                     /* Abort the prompt at once.    */
-    if (read(STDIN_FILENO, (char *)&seq[0], 1) != 1) return '\x1b';
+    if (ml_prompt) {
+      /*
+       * A prompt normally aborts at once on ESC, but bracketed paste
+       * markers also start with ESC.  Wait briefly for a following byte;
+       * if none arrives, this really was a lone ESC.
+       */
+      if (!ansi_read_timeout(20, &seq[0]))
+        return '\x1b';
+    } else {
+      if (read(STDIN_FILENO, (char *)&seq[0], 1) != 1) return '\x1b';
+    }
 
     if (seq[0] != '[' && seq[0] != 'O') {
       pushback = seq[0];                /* M- prefix. */
@@ -253,18 +282,36 @@ ttgetc() {
 
     if (seq[0] == '[') {
       if (seq[1] >= '0' && seq[1] <= '9') {
-        if (read(STDIN_FILENO, (char *)&seq[2], 1) != 1) return '\x1b';
-        if (seq[2] == '~') {
-          switch (seq[1]) {
-            case '1': return CTRL|'A'; /* HOME_KEY; */
-            case '3': return CTRL|'D'; /* DEL_KEY;  */
-            case '4': return CTRL|'E'; /* END_KEY;  */
-            case '5': return META|'V'; /* PAGE_UP;  */
-            case '6': return CTRL|'V'; /* PAGE_DOWN;*/
-            case '7': return CTRL|'A'; /* HOME_KEY; */
-            case '8': return CTRL|'E'; /* END_KEY;  */
+        int num;
+        int fin;
+        unsigned char b;
+
+        num = seq[1] - '0';
+        for (;;) {
+          if (read(STDIN_FILENO, (char *)&b, 1) != 1)
+            return '\x1b';
+          if (b >= '0' && b <= '9') {
+            if (num < 100000)
+              num = num * 10 + (b - '0');
+            continue;
+          }
+          fin = b;
+          break;
+        }
+        if (fin == '~') {
+          switch (num) {
+            case 1:   return CTRL|'A'; /* HOME_KEY;      */
+            case 3:   return CTRL|'D'; /* DEL_KEY;       */
+            case 4:   return CTRL|'E'; /* END_KEY;       */
+            case 5:   return META|'V'; /* PAGE_UP;       */
+            case 6:   return CTRL|'V'; /* PAGE_DOWN;     */
+            case 7:   return CTRL|'A'; /* HOME_KEY;      */
+            case 8:   return CTRL|'E'; /* END_KEY;       */
+            case 200: return KEYPASTE_START;
+            case 201: return KEYPASTE_END;
           }
         }
+        return '\x1b';
       } else {
         switch (seq[1]) {
           case 'A': return CTRL|'P'; /* ARROW_UP;   */
@@ -287,6 +334,5 @@ ttgetc() {
     return (int) c;
   }
 }
-
 #endif
 #endif

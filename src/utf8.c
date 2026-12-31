@@ -410,11 +410,15 @@ char    *buf;
         int i;
         int d;
 
-        c = (*term.t_getchar)();
-        if (c == KEYTICK)               /* Windows timer, not a key.    */
-                return (0);
-        if (c < 0)
-                return (0);
+        for (;;) {
+                c = (*term.t_getchar)();
+                if (c == KEYTICK)       /* Windows timer, not a key.    */
+                        return (0);
+                if (c < 0)
+                        return (0);
+                if (c != KEYPASTE_START && c != KEYPASTE_END)
+                        break;
+        }
         if (c >= 0x100) {                       /* Special key code.     */
                 buf[0] = (char) (c & 0xFF);
                 return (1);

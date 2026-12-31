@@ -54,6 +54,8 @@
 #define CTLX    0x0400                  /* ^X flag, or'ed in            */
 #define UNICODE 0x2000000               /* Unicode code point, or'ed in */
 #define KEYTICK 0x08000000              /* Timer tick, not a key        */
+#define KEYPASTE_START 0x10000000       /* Start of a bracketed paste   */
+#define KEYPASTE_END   0x20000000       /* End of a bracketed paste     */
 #define WATCHTICK 500                   /* Milliseconds between checks  */
 
 #if     V7
@@ -150,6 +152,9 @@ typedef struct  BUFFER {
 #define IM_PYTHON 2                     /* Python style colon blocks    */
 #define IM_MARKUP 3                     /* HTML and XML elements        */
 #define IM_SHELL 4                      /* Bourne style shell scripts   */
+#define IM_RUBY 5                       /* Ruby keyword/end blocks      */
+#define IM_LUA  6                       /* Lua keyword/end blocks       */
+#define IM_YAML 7                       /* YAML key/list indentation    */
 
 /*
  * The starting position of a region, and the size of the region in
@@ -275,5 +280,6 @@ extern  int     watch_forget();         /* Forget a file's signature    */
 extern  int     indent_mode_name();     /* Indent mode for a file name  */
 extern  int     autoindent();           /* Newline with indentation     */
 extern  int     autoinsert();           /* Insert with mode rules       */
+extern  int     paste_insert();         /* Insert pasted text verbatim  */
 
 void mlwrite(char *fmt, ...);

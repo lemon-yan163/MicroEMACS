@@ -12,6 +12,7 @@
 
 #include        <stdio.h>
 #include        "ed.h"
+#include        "syntax.h"
 
 extern  int     tabsize;
 extern  int     getccol();
@@ -21,6 +22,87 @@ extern  int     tab();
 extern  int     linsert();
 extern  int     ldelete();
 extern  int     lnewline();
+
+/*
+ * Tokenize one line using the shared syntax analyser, with the lexical state
+ * carried in from all preceding lines (so block comments and multi-line
+ * strings are handled correctly).
+ */
+static int line_tokens(lp, off, toks, ntok)
+register LINE   *lp;
+int             off;
+SYN_TOKEN       *toks;
+int             *ntok;
+{
+        return (syntax_line_tokens(curbp, curbp->b_imode, lp, off,
+                    toks, SYN_MAX_TOK, ntok));
+}
+
+static int toks_net_open(text, toks, ntok)
+char            *text;
+SYN_TOKEN       *toks;
+int             ntok;
+{
+        int     i;
+        int     ch;
+        int     depth;
+
+        depth = 0;
+        for (i = 0; i < ntok; ++i) {
+                if (toks[i].kind != SYN_PUNCT)
+                        continue;
+                ch = (unsigned char) text[toks[i].start];
+                if (ch == '(' || ch == '[' || ch == '{')
+                        ++depth;
+                else if (ch == ')' || ch == ']' || ch == '}')
+                        if (depth > 0)
+                                --depth;
+        }
+        return (depth);
+}
+
+static int tok_last_is(text, toks, ntok, c)
+char            *text;
+SYN_TOKEN       *toks;
+int             ntok;
+int             c;
+{
+        return (ntok > 0
+             && syntax_token_is_punct(&toks[ntok - 1], text, c));
+}
+
+static int toks_first_is(text, toks, ntok, word)
+char            *text;
+SYN_TOKEN       *toks;
+int             ntok;
+char            *word;
+{
+        return (ntok > 0 && syntax_token_is_word(&toks[0], text, word));
+}
+
+static int toks_has(text, toks, ntok, word)
+char            *text;
+SYN_TOKEN       *toks;
+int             ntok;
+char            *word;
+{
+        int     i;
+
+        for (i = 0; i < ntok; ++i)
+                if (syntax_token_is_word(&toks[i], text, word))
+                        return (TRUE);
+        return (FALSE);
+}
+
+static int toks_last_is_word(text, toks, ntok, word)
+char            *text;
+SYN_TOKEN       *toks;
+int             ntok;
+char            *word;
+{
+        return (ntok > 0
+             && syntax_token_is_word(&toks[ntok - 1], text, word));
+}
 
 /*
  * The number of columns one extra indentation level adds.  This mirrors
@@ -113,6 +195,57 @@ register LINE   *lp;
                         return (i);
         }
         return (-1);
+}
+
+/*
+ * Net number of unclosed brackets in text[0..end), ignoring quoted strings
+ * and line or block comments.  This is used to keep continuation lines
+ * indented for C-like languages, Python, YAML and Lua.
+ */
+static int net_open(text, end)
+char    *text;
+int     end;
+{
+        int     i;
+        int     c;
+        int     depth;
+        int     quote;
+
+        depth = 0;
+        quote = 0;
+        for (i = 0; i < end; ++i) {
+                c = (unsigned char) text[i];
+                if (quote != 0) {
+                        if (c == '\\' && i + 1 < end) {
+                                ++i;
+                                continue;
+                        }
+                        if (c == quote)
+                                quote = 0;
+                        continue;
+                }
+                if (c == '"' || c == '\'' || c == '`') {
+                        quote = c;
+                        continue;
+                }
+                if (c == '/' && i + 1 < end && text[i + 1] == '/')
+                        break;
+                if (c == '/' && i + 1 < end && text[i + 1] == '*') {
+                        i += 2;
+                        while (i + 1 < end
+                        &&  !(text[i] == '*' && text[i + 1] == '/'))
+                                ++i;
+                        ++i;
+                        continue;
+                }
+                if (c == '(' || c == '[' || c == '{')
+                        ++depth;
+                else if (c == ')' || c == ']' || c == '}') {
+                        if (depth > 0)
+                                --depth;
+                }
+        }
+        return (depth);
 }
 
 /*
@@ -254,56 +387,144 @@ char    *word;
 }
 
 /*
- * Does this line look like the header of a type or control block: a type
- * or control word followed by parentheses?
+ * Does the text contain the word "word" as a whole word?
  */
-static int header_line(text, end)
+static int has_word(text, end, word)
+char    *text;
+int     end;
+char    *word;
+{
+        int     i;
+        int     n;
+
+        n = strlen(word);
+        for (i = 0; i + n <= end; ++i) {
+                if ((i == 0 || !word_char(text[i - 1]))
+                &&  strncmp(text + i, word, n) == 0
+                &&  (i + n == end || !word_char(text[i + n])))
+                        return (TRUE);
+        }
+        return (FALSE);
+}
+
+/*
+ * Does the line end with a word that opens a block without braces,
+ * such as "else" or "do"?
+ */
+static int keyword_opens(text, end)
 char    *text;
 int     end;
 {
+        static char *words[] = {
+                "else", "do", "try", "finally", "repeat", "loop", "then",
+                NULL
+        };
+        int     i;
+
+        for (i = 0; words[i] != NULL; ++i)
+                if (ends_with_word(text, end, words[i]) == TRUE)
+                        return (TRUE);
+        return (FALSE);
+}
+
+/*
+ * Does this line look like the header of a type or control block: a type
+ * or control word followed by a parenthesised condition?
+ */
+static int header_line_tok(text, toks, ntok)
+char    *text;
+SYN_TOKEN       *toks;
+int     ntok;
+{
         static char *heads[] = {
                 "auto", "bool", "char", "const", "double", "enum",
-                "extern", "float", "for", "if", "inline", "int",
+                "extern", "float", "for", "foreach", "if", "inline", "int",
                 "long", "register", "restrict", "short", "signed",
                 "static", "struct", "switch", "typedef", "union",
-                "unsigned", "void", "volatile", "while", "else",
-                "size_t", "ssize_t", "catch", "try",
+                "unsigned", "void", "volatile", "while", "else", "do",
+                "size_t", "ssize_t", "catch", "try", "finally",
                 "public", "private", "protected", "abstract", "final",
                 "virtual", "override", "class", "interface", "record",
                 "function", "func", "fn", "def", "lambda", "async",
                 "await", "namespace", "module", "impl", "trait", "match",
-                "package", "using", "import", "export"
+                "package", "using", "import", "export", "pub", "unsafe",
+                "where", "with", "synchronized", "loop", "unless", "until",
+                "defer"
         };
-        int     s;
-        int     e;
-        int     p;
         int     i;
         int     n;
+        int     len;
 
-        s = 0;
-        while (s < end && (text[s] == ' ' || text[s] == '\t'))
-                ++s;
-        e = s;
-        while (e < end && (text[e] == '_'
-        ||  (text[e] >= 'a' && text[e] <= 'z')
-        ||  (text[e] >= 'A' && text[e] <= 'Z')
-        ||  (text[e] >= '0' && text[e] <= '9')))
-                ++e;
-        if (e == s)
+        if (ntok < 2 || toks[0].kind != SYN_WORD)
                 return (FALSE);
-
+        if (!syntax_token_is_punct(&toks[ntok - 1], text, ')'))
+                return (FALSE);
+        len = toks[0].end - toks[0].start;
         n = sizeof(heads) / sizeof(heads[0]);
         for (i = 0; i < n; ++i)
-                if ((int) strlen(heads[i]) == e - s
-                &&  strncmp(text + s, heads[i], e - s) == 0)
-                        break;
-        if (i == n)
-                return (FALSE);
+                if ((int) strlen(heads[i]) == len
+                &&  strncmp(text + toks[0].start, heads[i], len) == 0)
+                        return (TRUE);
+        return (FALSE);
+}
+
+/*
+ * Is this line a switch case label ending in ':'?  The statements below a
+ * case label are indented one more level.
+ */
+static int c_case_label(text, end)
+char    *text;
+int     end;
+{
+        int     p;
 
         p = end;
-        while (p > s && (text[p - 1] == ' ' || text[p - 1] == '\t'))
+        while (p > 0 && (text[p - 1] == ' ' || text[p - 1] == '\t'))
                 --p;
-        return (p > s && text[p - 1] == ')');
+        if (p == 0 || text[p - 1] != ':')
+                return (FALSE);
+        return (first_word_is(text, p, "case")
+        ||      first_word_is(text, p, "default"));
+}
+
+/*
+ * Should the current C-like line be moved one level to the left because it
+ * starts with a closing or continuation keyword?  This is done when Enter
+ * is pressed, so typing an ordinary word that merely begins with those
+ * letters never moves the line prematurely.
+ */
+static int c_dedent_line(lp, text, end)
+register LINE   *lp;
+char    *text;
+int     end;
+{
+        register LINE   *prev;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
+        int             col;
+        int             prevcol;
+        int             hit;
+
+        line_tokens(lp, end, toks, &ntok);
+        if (ntok < 1 || toks[0].kind != SYN_WORD)
+                return (FALSE);
+        hit = (syntax_token_is_word(&toks[0], text, "else")
+            || syntax_token_is_word(&toks[0], text, "catch")
+            || syntax_token_is_word(&toks[0], text, "finally")
+            || syntax_token_is_word(&toks[0], text, "case")
+            || syntax_token_is_word(&toks[0], text, "default"));
+        if (!hit)
+                return (FALSE);
+        col = line_white_col(lp);
+        if (col < indwidth())
+                return (FALSE);
+        prev = lback(lp);
+        while (prev != curbp->b_linep && line_indent(prev) < 0)
+                prev = lback(prev);
+        if (prev == curbp->b_linep)
+                return (FALSE);
+        prevcol = line_indent(prev);
+        return (prevcol >= col);
 }
 
 /*
@@ -321,9 +542,15 @@ static int cinsert()
         register int    src;
         int             bracef;         /* Line ends in '{'.            */
         int             parenf;         /* Header ends in ')'.          */
+        int             contf;          /* Unclosed bracket or operator. */
+        int             keywordf;       /* Else/do/try without braces.  */
+        int             colonf;         /* Switch case label.           */
         int             pair;           /* Between an empty "{}".       */
+        int             over;
         int             ts;
         char            ichar[NLINE];   /* Saved indentation, in spaces */
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
 
         if (curwp->w_dotp == curbp->b_linep)
                 return (FALSE);
@@ -331,13 +558,66 @@ static int cinsert()
         cptr = &curwp->w_dotp->l_text[0];
         end  = curwp->w_doto;
 
+        if (c_dedent_line(curwp->w_dotp, cptr, end)) {
+                col = line_white_col(curwp->w_dotp);
+                if (col >= indwidth())
+                        reindent(col - indwidth());
+                cptr = &curwp->w_dotp->l_text[0];
+                end  = curwp->w_doto;
+        }
+
+        line_tokens(curwp->w_dotp, end, toks, &ntok);
         p = end;
         while (p > 0 && (cptr[p - 1] == ' ' || cptr[p - 1] == '\t'))
                 --p;
-        bracef = (p > 0 && cptr[p - 1] == '{');
-        parenf = header_line(cptr, end);
+        bracef = tok_last_is(cptr, toks, ntok, '{');
+        parenf = header_line_tok(cptr, toks, ntok);
+        contf = (bracef == FALSE && parenf == FALSE
+              && (toks_net_open(cptr, toks, ntok) > 0
+              ||  (ntok > 0 && toks[ntok - 1].kind == SYN_PUNCT
+              &&  (cptr[toks[ntok - 1].start] == '='
+                || cptr[toks[ntok - 1].start] == '+'
+                || cptr[toks[ntok - 1].start] == '-'
+                || cptr[toks[ntok - 1].start] == '&'
+                || cptr[toks[ntok - 1].start] == '|'
+                || cptr[toks[ntok - 1].start] == '?'))));
+        keywordf = FALSE;
+        if (bracef == FALSE && parenf == FALSE && ntok > 0
+        &&  toks[ntok - 1].kind == SYN_WORD) {
+                static char *kws[] = {
+                        "else", "do", "try", "finally", "repeat", "loop",
+                        "then", NULL
+                };
+                int     kw;
+                int     wl;
+
+                wl = toks[ntok - 1].end - toks[ntok - 1].start;
+                for (kw = 0; kws[kw] != NULL; ++kw)
+                        if ((int) strlen(kws[kw]) == wl
+                        &&  strncmp(cptr + toks[ntok - 1].start,
+                                    kws[kw], wl) == 0)
+                                keywordf = TRUE;
+        }
+        colonf = (ntok >= 2 && toks[0].kind == SYN_WORD
+               && (syntax_token_is_word(&toks[0], cptr, "case")
+               ||  syntax_token_is_word(&toks[0], cptr, "default"))
+               && tok_last_is(cptr, toks, ntok, ':'));
         pair   = bracef && end < llength(curwp->w_dotp)
               && lgetc(curwp->w_dotp, end) == '}';
+
+        /*
+         * If this line closes a bracket opened on an earlier line, the
+         * syntax parser knows the exact indentation to return to.
+         */
+        over = -1;
+        if (!bracef && !parenf && !keywordf && !colonf)
+                over = syntax_indent_after(curbp, curbp->b_imode,
+                                           curwp->w_dotp, end);
+        if (over >= 0) {
+                if (lnewline() == FALSE)
+                        return (FALSE);
+                return (insert_indent(over));
+        }
 
         /*
          * Save the indentation of the previous line as spaces, so that a
@@ -375,7 +655,7 @@ static int cinsert()
          * indentation and the user can press Enter at the opening brace
          * to indent the body.
          */
-        if ((bracef || parenf) && !pair)
+        if ((bracef || parenf || contf || keywordf || colonf) && !pair)
                 if (tab(FALSE, 1) == FALSE)
                         return (FALSE);
 
@@ -430,12 +710,11 @@ int     n;
 int     c;
 {
         register LINE   *oldlp;
-        register LINE   *matchlp;
+        LINE            *matchlp;
         register int    oldoff;
+        int             matchoff;
         register int    ch;
-        register int    oc;
         register int    i;
-        register int    count;
         register int    target;
         register int    need;
 
@@ -447,45 +726,17 @@ int     c;
                 }
         }
 
-        if (c == '}')
-                oc = '{';
-        else if (c == ']')
-                oc = '[';
-        else if (c == ')')
-                oc = '(';
-        else
+        if (c != '}' && c != ']' && c != ')')
                 return (FALSE);
 
         oldlp = curwp->w_dotp;
         oldoff = curwp->w_doto;
         matchlp = NULL;
-
-        count = 1;
-        backchar(FALSE, 1);
-        while (count > 0) {
-                if (curwp->w_doto == llength(curwp->w_dotp))
-                        ch = '\n';
-                else
-                        ch = lgetc(curwp->w_dotp, curwp->w_doto);
-
-                if (ch == c)
-                        ++count;
-                if (ch == oc) {
-                        --count;
-                        if (count == 0) {
-                                matchlp = curwp->w_dotp;
-                                break;
-                        }
-                }
-                if (backchar(FALSE, 1) == FALSE)
-                        break;
-        }
-
-        if (count != 0 || matchlp == NULL) {   /* No match.            */
-                curwp->w_dotp = oldlp;
-                curwp->w_doto = oldoff;
+        matchoff = 0;
+        if (syntax_find_open(curbp, curbp->b_imode, oldlp, oldoff,
+                             c, &matchlp, &matchoff) == FALSE
+        ||  matchlp == NULL)
                 return (linsert(n, c));
-        }
 
         target = line_indent(matchlp);
         if (target < 0)
@@ -539,36 +790,85 @@ static int inspound()
 }
 
 /*
+ * Scan the significant part of a Python line, ignoring comments and quoted
+ * strings.  Store the last non-blank character and the bracket depth.
+ */
+static void py_line_info(text, end, lastp, depthp)
+char    *text;
+int     end;
+int     *lastp;
+int     *depthp;
+{
+        int     i;
+        int     c;
+        int     quote;
+        int     last;
+        int     depth;
+
+        quote = 0;
+        last = 0;
+        depth = 0;
+        for (i = 0; i < end; ++i) {
+                c = (unsigned char) text[i];
+                if (quote != 0) {
+                        if (c == '\\' && i + 1 < end) {
+                                ++i;
+                                continue;
+                        }
+                        if (c == quote)
+                                quote = 0;
+                        continue;
+                }
+                if (c == '#')
+                        break;
+                if (c == '"' || c == '\'' || c == '`') {
+                        quote = c;
+                        continue;
+                }
+                if (c == ' ' || c == '\t' || c == '\r')
+                        continue;
+                last = c;
+                if (c == '(' || c == '[' || c == '{')
+                        ++depth;
+                else if (c == ')' || c == ']' || c == '}') {
+                        if (depth > 0)
+                                --depth;
+                }
+        }
+        *lastp = last;
+        *depthp = depth;
+}
+
+/*
  * Does the line, up to "end", end in a colon and therefore open a new
- * Python block?  Comment-only lines are ignored.
+ * Python block?  Comment-only lines and colons inside brackets are ignored.
  */
 static int py_header_line(text, end)
 char    *text;
 int     end;
 {
-        int     p;
-        int     s;
+        int     last;
+        int     depth;
 
-        p = end;
-        while (p > 0 && (text[p - 1] == ' ' || text[p - 1] == '\t'))
-                --p;
-        if (p == 0 || text[p - 1] != ':')
-                return (FALSE);
-        s = 0;
-        while (s < end && (text[s] == ' ' || text[s] == '\t'))
-                ++s;
-        return (s >= end || text[s] != '#');
+        py_line_info(text, end, &last, &depth);
+        return (last == ':' && depth == 0);
 }
 
 /*
  * Newline with Python indentation: copy the current indentation and add
- * one level after a block header.
+ * one level after a block header or inside an open bracket continuation.
  */
 static int pyinsert()
 {
         register char   *cptr;
         int             end;
         int             col;
+        int             over;
+        int             depth;
+        int             header;
+        int             cont;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
 
         if (curwp->w_dotp == curbp->b_linep)
                 return (FALSE);
@@ -576,14 +876,28 @@ static int pyinsert()
         cptr = &curwp->w_dotp->l_text[0];
         end = curwp->w_doto;
         col = line_white_col(curwp->w_dotp);
-        if (py_header_line(cptr, end))
+        line_tokens(curwp->w_dotp, end, toks, &ntok);
+        depth = toks_net_open(cptr, toks, ntok);
+        header = (ntok > 0 && depth == 0
+                && tok_last_is(cptr, toks, ntok, ':'));
+        cont = (depth > 0
+             ||  (ntok > 0 && toks[ntok - 1].kind == SYN_PUNCT
+             &&   cptr[toks[ntok - 1].start] == '\\'));
+
+        if (!header && !cont) {
+                over = syntax_indent_after(curbp, curbp->b_imode,
+                                           curwp->w_dotp, end);
+                if (over >= 0)
+                        return (newline_indent(over));
+        }
+        if (header || cont)
                 col += indwidth();
         return (newline_indent(col));
 }
 
 /*
  * A colon was just typed.  Lines that continue a block (else, elif,
- * except, finally, case) should line up one level to the left.
+ * except, finally, case) should line up with the block they continue.
  */
 static void pydedent()
 {
@@ -592,45 +906,199 @@ static void pydedent()
         };
         register LINE   *lp;
         register char   *text;
-        int             first;
-        int             e;
-        int             n;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
         int             i;
         int             col;
+        int             target;
+        int             n;
 
         lp = curwp->w_dotp;
         text = &lp->l_text[0];
-        first = line_first_nonblank(lp);
-        if (first < 0)
+        line_tokens(lp, curwp->w_doto, toks, &ntok);
+        if (ntok < 2 || toks[0].kind != SYN_WORD
+        ||  !tok_last_is(text, toks, ntok, ':'))
                 return;
 
-        e = first;
-        while (e < llength(lp) && word_char(text[e]))
-                ++e;
-        n = e - first;
-        if (n <= 0)
-                return;
-
+        n = toks[0].end - toks[0].start;
         for (i = 0; words[i] != NULL; ++i)
                 if ((int) strlen(words[i]) == n
-                &&  strncmp(text + first, words[i], n) == 0)
+                &&  strncmp(text + toks[0].start, words[i], n) == 0)
                         break;
         if (words[i] == NULL)
                 return;
 
-        while (e < llength(lp)) {
-                if (text[e] == '#')
+        target = syntax_python_branch_indent(curbp, lp, words[i]);
+        if (target < 0) {
+                col = line_indent(lp);
+                if (col < indwidth())
                         return;
-                if (text[e] == ':')
-                        break;
-                ++e;
+                target = col - indwidth();
         }
-        if (e >= llength(lp))
-                return;
+        reindent(target);
+}
 
-        col = line_indent(lp);
-        if (col >= indwidth())
-                reindent(col - indwidth());
+/*
+ * Ruby block indentation.  Lines beginning with end/else/elsif/when/rescue/
+ * ensure are moved back one level before the newline is opened; else-like
+ * keywords then start a new indented branch.
+ */
+static int rb_dedent_word(text, toks, ntok)
+char    *text;
+SYN_TOKEN       *toks;
+int     ntok;
+{
+        return (toks_first_is(text, toks, ntok, "end")
+        ||      toks_first_is(text, toks, ntok, "else")
+        ||      toks_first_is(text, toks, ntok, "elsif")
+        ||      toks_first_is(text, toks, ntok, "when")
+        ||      toks_first_is(text, toks, ntok, "rescue")
+        ||      toks_first_is(text, toks, ntok, "ensure"));
+}
+
+static int rb_opens(text, toks, ntok)
+char    *text;
+SYN_TOKEN       *toks;
+int     ntok;
+{
+        static char *words[] = {
+                "def", "class", "module", "if", "unless", "while",
+                "until", "for", "case", "begin", NULL
+        };
+        int     i;
+
+        if (toks_has(text, toks, ntok, "end"))
+                return (FALSE);
+        for (i = 0; words[i] != NULL; ++i)
+                if (toks_first_is(text, toks, ntok, words[i]))
+                        return (TRUE);
+        if (toks_has(text, toks, ntok, "do"))
+                return (TRUE);
+        return (FALSE);
+}
+
+static int rbinsert()
+{
+        register LINE   *lp;
+        register char   *text;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
+        int             end;
+        int             col;
+        int             ded;
+        int             reopen;
+
+        if (curwp->w_dotp == curbp->b_linep)
+                return (FALSE);
+        lp = curwp->w_dotp;
+        text = &lp->l_text[0];
+        end = curwp->w_doto;
+        col = line_white_col(lp);
+        line_tokens(lp, end, toks, &ntok);
+        ded = rb_dedent_word(text, toks, ntok);
+        reopen = ded && !toks_first_is(text, toks, ntok, "end");
+        if (ded && col >= indwidth()) {
+                col -= indwidth();
+                reindent(col);
+                if (reopen)
+                        col += indwidth();
+        } else if (!ded && rb_opens(text, toks, ntok))
+                col += indwidth();
+        return (newline_indent(col));
+}
+
+/*
+ * Lua block indentation (function/if/for/while/do/repeat ... end/until).
+ */
+static int lua_dedent_word(text, toks, ntok)
+char    *text;
+SYN_TOKEN       *toks;
+int     ntok;
+{
+        return (toks_first_is(text, toks, ntok, "end")
+        ||      toks_first_is(text, toks, ntok, "else")
+        ||      toks_first_is(text, toks, ntok, "elseif")
+        ||      toks_first_is(text, toks, ntok, "until"));
+}
+
+static int lua_opens(text, toks, ntok)
+char    *text;
+SYN_TOKEN       *toks;
+int     ntok;
+{
+        static char *words[] = {
+                "function", "if", "for", "while", "do", "repeat", NULL
+        };
+        int     i;
+
+        for (i = 0; words[i] != NULL; ++i)
+                if (toks_first_is(text, toks, ntok, words[i]))
+                        return (TRUE);
+        if (toks_has(text, toks, ntok, "function"))
+                return (TRUE);
+        if (toks_last_is_word(text, toks, ntok, "then")
+        ||  toks_last_is_word(text, toks, ntok, "do")
+        ||  toks_last_is_word(text, toks, ntok, "repeat")
+        ||  toks_last_is_word(text, toks, ntok, "else"))
+                return (TRUE);
+        return (FALSE);
+}
+
+static int luainsert()
+{
+        register LINE   *lp;
+        register char   *text;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
+        int             end;
+        int             col;
+        int             ded;
+        int             reopen;
+
+        if (curwp->w_dotp == curbp->b_linep)
+                return (FALSE);
+        lp = curwp->w_dotp;
+        text = &lp->l_text[0];
+        end = curwp->w_doto;
+        col = line_white_col(lp);
+        line_tokens(lp, end, toks, &ntok);
+        ded = lua_dedent_word(text, toks, ntok);
+        reopen = ded && !toks_first_is(text, toks, ntok, "end")
+                    && !toks_first_is(text, toks, ntok, "until");
+        if (ded && col >= indwidth()) {
+                col -= indwidth();
+                reindent(col);
+                if (reopen)
+                        col += indwidth();
+        } else if (!ded && lua_opens(text, toks, ntok))
+                col += indwidth();
+        return (newline_indent(col));
+}
+
+/*
+ * YAML indentation: keys ending in ':' (and open flow collections) add one
+ * level, and ordinary list items keep the current indentation.
+ */
+/*
+ * YAML indentation: keys ending in ':' (and open flow collections) add one
+ * level, and ordinary list items keep the current indentation.
+ */
+static int yamlinsert()
+{
+        int             col;
+        int             depth;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
+
+        if (curwp->w_dotp == curbp->b_linep)
+                return (FALSE);
+        col = line_white_col(curwp->w_dotp);
+        line_tokens(curwp->w_dotp, curwp->w_doto, toks, &ntok);
+        depth = toks_net_open(&curwp->w_dotp->l_text[0], toks, ntok);
+        if (tok_last_is(&curwp->w_dotp->l_text[0], toks, ntok, ':')
+        ||  depth > 0)
+                col += indwidth();
+        return (newline_indent(col));
 }
 
 /*
@@ -671,54 +1139,43 @@ char    *name;
  * Does the line, up to "end", end with an opening HTML/XML element that
  * has not been closed on the same line?
  */
-static int markup_opens(text, end)
+static int markup_opens(text, toks, ntok)
 char    *text;
-int     end;
+SYN_TOKEN       *toks;
+int     ntok;
 {
-        int     p;
-        int     q;
-        int     r;
-        int     s;
+        int     lt;
+        int     gt;
+        int     namei;
         int     n;
         char    name[32];
 
-        p = end;
-        while (p > 0 && (text[p - 1] == ' ' || text[p - 1] == '\t'))
-                --p;
-        if (p < 2 || text[p - 1] != '>')
+        if (ntok < 3)
                 return (FALSE);
-
-        q = p - 2;
-        while (q >= 0 && text[q] != '<')
-                --q;
-        if (q < 0)
+        gt = ntok - 1;
+        if (!syntax_token_is_punct(&toks[gt], text, '>'))
                 return (FALSE);
-
-        r = q + 1;
-        while (r < p - 1 && (text[r] == ' ' || text[r] == '\t'))
-                ++r;
-        if (r >= p - 1)
+        lt = gt - 1;
+        while (lt >= 0 && !syntax_token_is_punct(&toks[lt], text, '<'))
+                --lt;
+        if (lt < 0)
                 return (FALSE);
-        if (text[r] == '/' || text[r] == '!' || text[r] == '?')
+        if (lt + 1 < gt
+        &&  (syntax_token_is_punct(&toks[lt + 1], text, '/')
+        ||   syntax_token_is_punct(&toks[lt + 1], text, '!')
+        ||   syntax_token_is_punct(&toks[lt + 1], text, '?')))
                 return (FALSE);
-
-        s = p - 2;
-        while (s > r && (text[s] == ' ' || text[s] == '\t'))
-                --s;
-        if (text[s] == '/')
+        if (gt - 1 > lt
+        &&  syntax_token_is_punct(&toks[gt - 1], text, '/'))
                 return (FALSE);
-
-        n = 0;
-        while (r < p - 1 && n < (int) sizeof(name) - 1
-        &&  (word_char(text[r])
-        ||  text[r] == '-'
-        ||  text[r] == ':'
-        ||  text[r] == '.'))
-                name[n++] = text[r++];
+        namei = lt + 1;
+        if (namei >= gt || toks[namei].kind != SYN_WORD)
+                return (FALSE);
+        n = toks[namei].end - toks[namei].start;
+        if (n >= (int) sizeof(name))
+                n = sizeof(name) - 1;
+        memmove(name, text + toks[namei].start, n);
         name[n] = 0;
-        if (n == 0)
-                return (FALSE);
-
         return (!void_tag(name));
 }
 
@@ -728,13 +1185,16 @@ int     end;
  */
 static int markupinsert()
 {
-        int     col;
+        int             col;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
 
         if (curwp->w_dotp == curbp->b_linep)
                 return (FALSE);
 
         col = line_white_col(curwp->w_dotp);
-        if (markup_opens(&curwp->w_dotp->l_text[0], curwp->w_doto))
+        line_tokens(curwp->w_dotp, curwp->w_doto, toks, &ntok);
+        if (markup_opens(&curwp->w_dotp->l_text[0], toks, ntok))
                 col += indwidth();
         return (newline_indent(col));
 }
@@ -746,17 +1206,18 @@ static int markupinsert()
 static int markupgt()
 {
         register LINE   *lp;
-        int             first;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
         int             col;
 
         if (linsert(1, '>') == FALSE)
                 return (FALSE);
 
         lp = curwp->w_dotp;
-        first = line_first_nonblank(lp);
-        if (first < 0 || first + 1 >= llength(lp))
-                return (TRUE);
-        if (lgetc(lp, first) != '<' || lgetc(lp, first + 1) != '/')
+        line_tokens(lp, curwp->w_doto, toks, &ntok);
+        if (ntok < 2
+        ||  !syntax_token_is_punct(&toks[0], &lp->l_text[0], '<')
+        ||  !syntax_token_is_punct(&toks[1], &lp->l_text[0], '/'))
                 return (TRUE);
 
         col = line_indent(lp);
@@ -770,39 +1231,40 @@ static int markupgt()
  * "do", "else", "case ... in", a case branch ending in ')', a function
  * body "{" and a plain "(".
  */
-static int sh_opens(text, end)
+static int sh_opens(text, toks, ntok)
 char    *text;
-int     end;
+SYN_TOKEN       *toks;
+int     ntok;
 {
         int     i;
-        int     p;
+        int     ch;
 
-        p = end;
-        while (p > 0 && (text[p - 1] == ' ' || text[p - 1] == '\t'))
-                --p;
-        if (p == 0)
+        if (ntok == 0)
                 return (FALSE);
-        if (text[p - 1] == '{' || text[p - 1] == '(')
-                return (TRUE);
-        if (text[p - 1] == ')') {
-                /*
-                 * A case pattern ends in ')'; a command substitution or
-                 * function call has a matching '(' and does not open a
-                 * block.
-                 */
-                for (i = 0; i < p; ++i)
-                        if (text[i] == '(')
-                                return (FALSE);
-                return (TRUE);
+        if (toks[ntok - 1].kind == SYN_PUNCT) {
+                ch = (unsigned char) text[toks[ntok - 1].start];
+                if (ch == '{' || ch == '(')
+                        return (TRUE);
+                if (ch == ')') {
+                        /*
+                         * A case pattern ends in ')'; a command substitution
+                         * or function call has a matching '(' and does not
+                         * open a block.
+                         */
+                        for (i = 0; i < ntok; ++i)
+                                if (syntax_token_is_punct(&toks[i], text, '('))
+                                        return (FALSE);
+                        return (TRUE);
+                }
         }
-        if (ends_with_word(text, p, "then")
-        ||  ends_with_word(text, p, "do")
-        ||  ends_with_word(text, p, "else"))
+        if (toks_last_is_word(text, toks, ntok, "then")
+        ||  toks_last_is_word(text, toks, ntok, "do")
+        ||  toks_last_is_word(text, toks, ntok, "else"))
                 return (TRUE);
-        if (ends_with_word(text, p, "in"))
-                return (first_word_is(text, p, "for")
-                ||      first_word_is(text, p, "case")
-                ||      first_word_is(text, p, "select"));
+        if (toks_last_is_word(text, toks, ntok, "in"))
+                return (toks_first_is(text, toks, ntok, "for")
+                ||      toks_first_is(text, toks, ntok, "case")
+                ||      toks_first_is(text, toks, ntok, "select"));
         return (FALSE);
 }
 
@@ -812,6 +1274,8 @@ int     end;
 static int shinsert()
 {
         register char   *text;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
         int             end;
         int             col;
 
@@ -821,55 +1285,41 @@ static int shinsert()
         text = &curwp->w_dotp->l_text[0];
         end = curwp->w_doto;
         col = line_white_col(curwp->w_dotp);
+        line_tokens(curwp->w_dotp, end, toks, &ntok);
 
         /*
          * A ";;" ends one branch of a case statement; the next pattern
          * goes back to the indentation of the branch labels.
          */
-        if (end >= 2 && text[end - 1] == ';' && text[end - 2] == ';'
+        if (ntok >= 2
+        &&  syntax_token_is_punct(&toks[ntok - 1], text, ';')
+        &&  syntax_token_is_punct(&toks[ntok - 2], text, ';')
         &&  col >= indwidth())
                 col -= indwidth();
-        else if (sh_opens(text, end))
+        else if (sh_opens(text, toks, ntok))
                 col += indwidth();
         return (newline_indent(col));
 }
 
 /*
- * Is the whole line just one of the words that closes a shell block?
+ * Does the line begin with one of the words that closes a shell block?
  */
 static int sh_closes_word(lp)
 register LINE   *lp;
 {
         register char   *text;
-        int             first;
-        int             e;
-        int             i;
-        int             n;
+        SYN_TOKEN       toks[SYN_MAX_TOK];
+        int             ntok;
 
         text = &lp->l_text[0];
-        first = line_first_nonblank(lp);
-        if (first < 0)
+        line_tokens(lp, llength(lp), toks, &ntok);
+        if (ntok < 1 || toks[0].kind != SYN_WORD)
                 return (FALSE);
-
-        e = llength(lp);
-        while (e > first && (text[e - 1] == ' ' || text[e - 1] == '\t'))
-                --e;
-        for (i = first; i < e; ++i)
-                if (!word_char(text[i]))
-                        return (FALSE);
-
-        n = e - first;
-        if (n == 2 && strncmp(text + first, "fi", 2) == 0)
-                return (TRUE);
-        if (n == 4 && strncmp(text + first, "done", 4) == 0)
-                return (TRUE);
-        if (n == 4 && strncmp(text + first, "esac", 4) == 0)
-                return (TRUE);
-        if (n == 4 && strncmp(text + first, "else", 4) == 0)
-                return (TRUE);
-        if (n == 4 && strncmp(text + first, "elif", 4) == 0)
-                return (TRUE);
-        return (FALSE);
+        return (syntax_token_is_word(&toks[0], text, "fi")
+        ||      syntax_token_is_word(&toks[0], text, "done")
+        ||      syntax_token_is_word(&toks[0], text, "esac")
+        ||      syntax_token_is_word(&toks[0], text, "else")
+        ||      syntax_token_is_word(&toks[0], text, "elif"));
 }
 
 /*
@@ -890,6 +1340,54 @@ static void shfixword()
 }
 
 /*
+ * Insert text received as a bracketed paste verbatim.  Newlines still split
+ * lines, but the editor's own indentation rules and bracket handling are not
+ * applied, so pasted code keeps its original layout instead of accumulating
+ * extra indentation on every line.
+ */
+int paste_insert()
+{
+        int     c;
+        int     s;
+        int     lastcr;
+
+        lastcr = FALSE;
+        for (;;) {
+                c = (*term.t_getchar)();
+                if (c == KEYPASTE_END)
+                        break;
+                if (c == KEYTICK)
+                        continue;
+                if (c < 0) {
+                        if (t_resized != FALSE)
+                                break;
+                        continue;
+                }
+                if (c == KEYPASTE_START)
+                        continue;
+                if (c == '\r' || c == '\n') {
+                        if (c == '\n' && lastcr) {
+                                lastcr = FALSE;
+                                continue;
+                        }
+                        lastcr = (c == '\r');
+                        if (lnewline() == FALSE)
+                                return (FALSE);
+                        continue;
+                }
+                lastcr = FALSE;
+                if (c == 0)
+                        continue;
+                if (c == '\t' || (c >= 0x20 && c <= 0xFF)) {
+                        s = linsert(1, c);
+                        if (s == FALSE)
+                                return (FALSE);
+                }
+        }
+        return (TRUE);
+}
+
+/*
  * Insert a newline with the indentation rules of the current mode.
  */
 int autoindent()
@@ -903,6 +1401,12 @@ int autoindent()
                 return (markupinsert());
         case IM_SHELL:
                 return (shinsert());
+        case IM_RUBY:
+                return (rbinsert());
+        case IM_LUA:
+                return (luainsert());
+        case IM_YAML:
+                return (yamlinsert());
         }
         return (FALSE);
 }
@@ -924,7 +1428,7 @@ int     n;
 
         switch (curbp->b_imode) {
         case IM_C:
-                if (c == '}')
+                if (c == '}' || c == ')' || c == ']')
                         return (insbrace(1, c));
                 if (c == '{')
                         return (insopenbrace(1, c));
@@ -932,6 +1436,8 @@ int     n;
                         return (inspound());
                 break;
         case IM_PYTHON:
+                if (c == '}' || c == ')' || c == ']')
+                        return (insbrace(1, c));
                 if (c == ':') {
                         s = linsert(1, c);
                         if (s != FALSE)
@@ -952,6 +1458,11 @@ int     n;
                                 shfixword();
                         return (s);
                 }
+                break;
+        case IM_RUBY:
+        case IM_LUA:
+                if (c == '}' || c == ')' || c == ']')
+                        return (insbrace(1, c));
                 break;
         }
         return (linsert(n, c));

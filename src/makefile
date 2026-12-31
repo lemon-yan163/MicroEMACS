@@ -34,6 +34,7 @@ OBJ =         \
 	random.o  \
 	region.o  \
 	search.o  \
+	syntax.o  \
 	spawn.o   \
 	utf8.o    \
 	watch.o   \
@@ -78,6 +79,7 @@ ntterm.o:   ntterm.c   ed.h
 random.o:   random.c   ed.h
 region.o:   region.c   ed.h
 search.o:   search.c   ed.h
+syntax.o:   syntax.c   ed.h syntax.h
 spawn.o:    spawn.c    ed.h
 utf8.o:     utf8.c     ed.h
 watch.o:    watch.c    ed.h

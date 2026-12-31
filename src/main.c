@@ -294,6 +294,13 @@ loop:
                 watch_changed();                /* Look for disk edits. */
                 goto loop;
         }
+        if (c == KEYPASTE_START) {              /* Bracketed paste.     */
+                lastflag = 0;
+                if (mpresf != FALSE)
+                        mlerase();
+                paste_insert();
+                goto loop;
+        }
         if (c == FALSE)                         /* Ignored key.         */
                 goto loop;
         if (mpresf != FALSE) {

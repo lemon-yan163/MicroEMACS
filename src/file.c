@@ -56,12 +56,15 @@ char    *fn;
 {
         static char *c_suffixes[] = {
                 ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx",
-                ".m", ".mm", ".ino", ".proto",
+                ".ipp", ".tcc", ".tpp", ".m", ".mm", ".ino", ".proto",
                 ".java", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx",
                 ".go", ".rs", ".cs", ".kt", ".kts", ".swift", ".scala",
                 ".dart", ".groovy", ".gradle", ".php",
-                ".css", ".scss", ".less",
+                ".css", ".scss", ".less", ".sass",
                 ".json", ".jsonc", ".json5",
+                ".r", ".pl", ".pm", ".v", ".zig", ".nim", ".vala",
+                ".fs", ".fsx", ".glsl", ".vert", ".frag", ".hlsl",
+                ".wgsl", ".cu", ".cuh", ".sol", ".d", ".qml",
                 NULL
         };
         static char *py_suffixes[] = {
@@ -70,10 +73,21 @@ char    *fn;
         static char *markup_suffixes[] = {
                 ".html", ".htm", ".xhtml", ".xml", ".xsl", ".xslt",
                 ".svg", ".rss", ".atom", ".plist", ".xaml", ".dtd", ".xsd",
-                ".csproj", ".props", ".targets", ".resx", NULL
+                ".csproj", ".props", ".targets", ".resx",
+                ".vue", ".svelte", ".astro", ".erb", ".ejs", ".hbs",
+                NULL
         };
         static char *shell_suffixes[] = {
                 ".sh", ".bash", ".zsh", ".ksh", ".bats", ".command", NULL
+        };
+        static char *ruby_suffixes[] = {
+                ".rb", ".rake", ".gemspec", ".ru", ".thor", NULL
+        };
+        static char *lua_suffixes[] = {
+                ".lua", NULL
+        };
+        static char *yaml_suffixes[] = {
+                ".yaml", ".yml", NULL
         };
         char    *cp;
         char    *dot;
@@ -97,6 +111,13 @@ char    *fn;
         /*
          * Dot files and a few well known names have no useful suffix.
          */
+        if (ext_eq(base, "Rakefile")
+        ||  ext_eq(base, "Gemfile")
+        ||  ext_eq(base, "Vagrantfile")
+        ||  ext_eq(base, "Guardfile")
+        ||  ext_eq(base, "Podfile"))
+                return (IM_RUBY);
+
         if (ext_eq(base, ".bashrc")
         ||  ext_eq(base, ".bash_profile")
         ||  ext_eq(base, ".bash_login")
@@ -118,6 +139,12 @@ char    *fn;
                 return (IM_MARKUP);
         if (suffix_in(dot, shell_suffixes))
                 return (IM_SHELL);
+        if (suffix_in(dot, ruby_suffixes))
+                return (IM_RUBY);
+        if (suffix_in(dot, lua_suffixes))
+                return (IM_LUA);
+        if (suffix_in(dot, yaml_suffixes))
+                return (IM_YAML);
         if (suffix_in(dot, c_suffixes))
                 return (IM_C);
         return (IM_NONE);
